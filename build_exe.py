@@ -128,6 +128,11 @@ def write_build_info():
 
 
 def main():
+    for _s in (sys.stdout, sys.stderr):  # 한글을 못 쓰는 콘솔(영문 윈도우·CI)에서 멈추지 않게
+        try:
+            _s.reconfigure(errors="replace")
+        except Exception:
+            pass
     if sys.platform != "win32":
         print("이 스크립트는 윈도우에서 실행해야 합니다. PyInstaller는 크로스 컴파일을 지원하지 않습니다.")
         print("GitHub Actions 워크플로(.github/workflows/build-exe.yml)로 windows 러너에서 빌드하세요.")

@@ -698,12 +698,40 @@ def is_url(text: str) -> bool:
         return False
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
+_GLUE_RE = re.compile(r"(?i)https?://")
+def _unglue_token(tok: str) -> str:
+    """띄어쓰기 없이 이어 붙은 주소를 나눈다(같은 주소를 두 번 붙여 넣은 경우 등).
+    다른 주소를 값으로 품은 주소(?u=https://…, 웹 아카이브 /web/…/https://…)는 그대로 둔다."""
+    starts = [m.start() for m in _GLUE_RE.finditer(tok)][:50]
+    if len(starts) < 2:
+        return tok
+    cuts, last = [], starts[0]
+    for p in starts[1:]:
+        prev = tok[p - 1]
+        if prev in "=&?:%#\"'(":
+            continue
+        ha = _host_of_quick(tok[last:p])
+        hb = _host_of_quick(tok[p:])
+        if (ha and ha == hb) or prev.isalnum():
+            cuts.append(p)
+            last = p
+    if not cuts:
+        return tok
+    edges = [0] + cuts + [len(tok)]
+    return " ".join(tok[a:b] for a, b in zip(edges, edges[1:]))
+
+def _host_of_quick(u: str) -> str:
+    m = re.match(r"(?i)https?://([^/?#\s:]+)", u)
+    return m.group(1).lower() if m else ""
+
 def split_urls(text: str) -> list:
     urls, seen = [], set()
     text = _clean_str(text or "")[:200_000]  # 서로게이트 제거+대량 붙여넣기 상한
     text = text.replace("&amp;", "&").replace("&#38;", "&")
     text = re.sub(r"[\u200b\u200c\u200d\ufeff\u2060]", "", text)  # 제로폭이 호스트에 끼면 DNS 실패 (67회차 A)
     text = re.sub(r",(?=https?://)", " ", text)  # 쉼표로 붙여 넣은 주소 분리
+    text = re.sub(r"\S{12,}", lambda m: _unglue_token(m.group(0)) if m.group(0).lower().count("://") > 1
+                  else m.group(0), text)  # 띄어쓰기 없이 붙은 주소 분리 (v2.3.2)
     # 입력 순서 보존: 스킴 주소와 www 주소를 위치 기준으로 병합 (55회차)
     found = [(m.start(), m.group(0)) for m in _URL_RE.finditer(text)]
     found += [(m.start(), "https://" + m.group(0))

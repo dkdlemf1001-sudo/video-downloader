@@ -5875,5 +5875,21 @@ class TestPrerollAds(unittest.TestCase):
         self.assertEqual(items[0]["duration"], 600.0)
 
 
+
+class TestGluedUrls(unittest.TestCase):
+    """2.3.2: 띄어쓰기 없이 이어 붙은 주소 나누기 (사용자 실패 기록: 같은 주소가 두 번 붙음)."""
+    def test_split_and_keep(self):
+        self.assertEqual(core.split_urls("https://a.com/video/1/x/https://a.com/video/1/x/"),
+                         ["https://a.com/video/1/x/"])  # 같은 주소 두 번 → 하나
+        self.assertEqual(core.split_urls("https://a.com/v/1https://b.com/v/2"),
+                         ["https://a.com/v/1", "https://b.com/v/2"])
+        self.assertEqual(core.split_urls("https://a.com/v/1/https://a.com/v/2"),
+                         ["https://a.com/v/1/", "https://a.com/v/2"])
+        for keep in ("https://a.com/r?u=https://b.com/v.mp4",
+                     "https://web.archive.org/web/20200101000000/https://example.com/v",
+                     "https://a.com/p#https://b.com/x"):
+            self.assertEqual(core.split_urls(keep), [keep])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

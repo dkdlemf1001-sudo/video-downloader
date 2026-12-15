@@ -388,6 +388,11 @@ def _run_downloads(urls, settings, sleep=time.sleep, cooldown=None):
     return 0 if success == len(urls) else 1
 
 def main(argv=None):
+    for _s in (sys.stdout, sys.stderr):  # 한글을 못 쓰는 콘솔에서 출력하다 멈추지 않게
+        try:
+            _s.reconfigure(errors="replace")
+        except Exception:
+            pass
     try:
         import ytdlp_update as _ytu
         _ytu.activate()  # 받아 둔 새 yt-dlp를 yt_dlp import 전에 연결

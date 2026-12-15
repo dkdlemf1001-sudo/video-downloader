@@ -18,6 +18,9 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write   # 릴리스·태그 만들기
+    env:
+      PYTHONUTF8: "1"          # 러너 콘솔(cp1252)에서 한글 출력이 깨져 멈추지 않게
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
       - name: 버전 확인
