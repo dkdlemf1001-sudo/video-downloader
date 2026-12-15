@@ -1,0 +1,14 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(2, 3, 2, 0), prodvers=(2, 3, 2, 0)),
+  kids=[
+    StringFileInfo([StringTable('041204B0', [
+      StringStruct('CompanyName', '영상 다운로드 로더'),
+      StringStruct('FileDescription', '영상 다운로드 로더'),
+      StringStruct('FileVersion', '2.3.2'),
+      StringStruct('InternalName', 'video-downloader'),
+      StringStruct('OriginalFilename', '영상다운로드로더.exe'),
+      StringStruct('ProductName', '영상 다운로드 로더'),
+      StringStruct('ProductVersion', '2.3.2')])]),
+    VarFileInfo([VarStruct('Translation', [1042, 1200])])
+  ]
+)

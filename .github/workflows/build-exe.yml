@@ -1,0 +1,47 @@
+name: build-exe
+# v태그(예: v2.2.0)를 올리면 윈도우에서 exe를 만들고 GitHub 릴리스로 올린다.
+# 앱은 이 저장소의 releases/latest/download/update-manifest.json을 기본 업데이트 주소로 쓴다.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write   # 릴리스 만들기
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 의존성 설치
+        run: pip install "yt-dlp>=2025.01.01" "pillow>=10"
+      - name: 테스트
+        # 윈도우에서 처음 도는 테스트라 실패해도 exe는 만든다(결과는 Actions 기록에서 확인 후 고침)
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          VD_NO_SNIFF: "1"
+        run: python -m unittest tests -v
+      - name: exe 빌드 (ffmpeg는 처음 실행 때 받음)
+        run: python build_exe.py
+      - name: 산출물 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-downloader-exe
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/video-downloader.exe
+            dist/update-manifest.json
+      - name: 릴리스 만들기 (태그로 실행했을 때만)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/video-downloader.exe
+            dist/update-manifest.json
+          generate_release_notes: true

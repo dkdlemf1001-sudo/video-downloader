@@ -1,0 +1,6 @@
+{
+  "version": "2.3.2",
+  "url": "https://example.com/releases/video-downloader.exe",
+  "sha256": "여기에 exe 파일의 sha256 해시 64자 (build_exe.py가 자동 생성)",
+  "notes": "릴리스 노트"
+}
