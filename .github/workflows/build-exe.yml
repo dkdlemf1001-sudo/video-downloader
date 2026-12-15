@@ -1,25 +1,46 @@
 name: build-exe
-# v태그(예: v2.2.0)를 올리면 윈도우에서 exe를 만들고 GitHub 릴리스로 올린다.
+# main에 올라온 코드의 버전(core.py의 VERSION)에 해당하는 릴리스가 아직 없으면
+# 윈도우에서 exe를 만들고 GitHub 릴리스(v버전 태그)를 자동으로 만든다.
+# 버전을 올리지 않은 변경(문서 등)은 빌드하지 않는다. v태그를 직접 올려도 빌드한다.
 # 앱은 이 저장소의 releases/latest/download/update-manifest.json을 기본 업데이트 주소로 쓴다.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: build-exe
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: windows-latest
     permissions:
-      contents: write   # 릴리스 만들기
+      contents: write   # 릴리스·태그 만들기
     steps:
       - uses: actions/checkout@v4
+      - name: 버전 확인
+        id: ver
+        shell: bash
+        run: |
+          V=$(python -c "import re;print(re.search(r'^VERSION = \"([^\"]+)\"', open('core.py', encoding='utf-8').read(), re.M).group(1))")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ] \
+             && git ls-remote --exit-code --tags origin "refs/tags/v$V" > /dev/null; then
+            echo "build=false" >> "$GITHUB_OUTPUT"; echo "v$V 릴리스가 이미 있어 건너뜁니다."
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.ver.outputs.build == 'true'
         with:
           python-version: "3.12"
       - name: 의존성 설치
+        if: steps.ver.outputs.build == 'true'
         run: pip install "yt-dlp>=2025.01.01" "pillow>=10"
       - name: 테스트
+        if: steps.ver.outputs.build == 'true'
         # 윈도우에서 처음 도는 테스트라 실패해도 exe는 만든다(결과는 Actions 기록에서 확인 후 고침)
         continue-on-error: true
         timeout-minutes: 20
@@ -27,8 +48,10 @@ jobs:
           VD_NO_SNIFF: "1"
         run: python -m unittest tests -v
       - name: exe 빌드 (ffmpeg는 처음 실행 때 받음)
+        if: steps.ver.outputs.build == 'true'
         run: python build_exe.py
       - name: 산출물 업로드
+        if: steps.ver.outputs.build == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: video-downloader-exe
@@ -37,10 +60,14 @@ jobs:
           path: |
             dist/video-downloader.exe
             dist/update-manifest.json
-      - name: 릴리스 만들기 (태그로 실행했을 때만)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: 릴리스 만들기
+        if: steps.ver.outputs.build == 'true' && github.event_name != 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ steps.ver.outputs.version }}
+          make_latest: true
           files: |
             dist/video-downloader.exe
             dist/update-manifest.json
