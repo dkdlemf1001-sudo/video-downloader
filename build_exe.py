@@ -142,7 +142,7 @@ def main():
     with_ff = "--with-ffmpeg" in sys.argv
     vendor = fetch_ffmpeg() if with_ff else None
     subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade",
-                           "yt-dlp>=2025.01.01", "pyinstaller>=6,<7", "pillow>=10"])
+                           "yt-dlp>=2025.01.01", "pyinstaller>=6,<7", "pillow>=10", "mutagen>=1.47"])
     write_build_info()
     sep = ";"  # 윈도우 add-data 구분자
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
@@ -153,9 +153,10 @@ def main():
               "--add-data", f"{vendor / 'LICENSE.txt'}{sep}ffmpeg-license",
               "--add-data", f"{vendor / 'FFMPEG-NOTICE.txt'}{sep}ffmpeg-license"] if with_ff else []),
            "--add-data", f"{ROOT / 'LICENSES.md'}{sep}.",
+           "--add-data", f"{ROOT / 'fonts'}{sep}fonts",  # Pretendard (OFL) - 프로그램 안에서만 등록
            "--collect-submodules", "yt_dlp", "--collect-submodules", "PIL",
            "--hidden-import", "updater", "--hidden-import", "diagnostics",
-           "--hidden-import", "fastdl", "--hidden-import", "sniff", "--hidden-import", "mserec", "--hidden-import", "ffmpeg_fetch",
+           "--hidden-import", "fastdl", "--hidden-import", "sniff", "--hidden-import", "mserec", "--hidden-import", "ffmpeg_fetch", "--hidden-import", "widgets",
            "--hidden-import", "ytdlp_update", "--hidden-import", "_build_info",
            "--version-file", str(ROOT / "version_info.txt"),
            str(ROOT / "gui.py")]

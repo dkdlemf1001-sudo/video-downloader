@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse
 import base64, ipaddress, os, sys
 
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 
 def ffmpeg_hint() -> str:
     """exe(frozen)만 복사한 사용자에게 없는 bat 파일을 안내하지 않는다.
@@ -83,6 +83,43 @@ APP_DIR = Path.home() / ".video-downloader"
 SETTINGS_FILE = APP_DIR / "settings.json"
 LOG_FILE = APP_DIR / "downloader.log"
 DEFAULT_OUT = Path.home() / "Downloads" / "video-downloader"
+DEFAULT_MUSIC_OUT = Path.home() / "Music" / "video-downloader"   # 음악 탭 기본 저장 폴더 (v2.4)
+
+def _probe_beside(ffmpeg) -> bool:
+    """yt-dlp는 ffmpeg_location 폴더에서 ffprobe를 찾는다: PATH의 다른 ffprobe는 쓰지 않는다."""
+    try:
+        ff = ffmpeg if isinstance(ffmpeg, str) else ffmpeg_path()  # build_opts는 있음/없음(bool)만 넘긴다
+        if not ff:
+            return False
+        p = Path(ff)
+        d = p if p.is_dir() else p.parent
+        return (d / ("ffprobe.exe" if os.name == "nt" else "ffprobe")).is_file()
+    except Exception:
+        return False
+
+def _has_mutagen() -> bool:
+    try:
+        import importlib.util
+        return importlib.util.find_spec("mutagen") is not None
+    except Exception:
+        return False
+
+def music_out_dir(settings) -> str:
+    md = str((settings or {}).get("music_dir") or "").strip()
+    return md or str(DEFAULT_MUSIC_OUT)
+
+def job_settings_for_mode(settings) -> dict:
+    """화면 탭(영상/음악)에 맞춰 작업 설정을 만든다. 음악: 음원만, 음악 폴더, 커버·곡 정보."""
+    st = dict(settings)
+    if st.get("mode") == "music":
+        st.update({"audio_only": True, "format": st.get("music_format") or "mp3",
+                   "out_dir": music_out_dir(st), "embed_cover": bool(st.get("music_cover", True)),
+                   "add_metadata": bool(st.get("music_tags", True)), "subtitles": False})
+    else:
+        st.update({"audio_only": False, "embed_cover": False, "add_metadata": False})
+        if st.get("format") not in VIDEO_FORMATS:
+            st["format"] = "mp4"
+    return st
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"}
 
 DEFAULT_SETTINGS = {
@@ -103,14 +140,23 @@ DEFAULT_SETTINGS = {
     "page_url": "",  # 영상을 찾은 페이지. 받은 주소가 만료되면 이 페이지를 다시 열어 찾는다
     "capture": "",  # "record" = 주소 대신 재생 녹화로 받는 항목
     "app_profile": False,  # 브라우저 창 찾기(로그인·사람 확인 통과)에서 쓴 프로그램 전용 프로필을 쓴다
+    # 음악 탭 (v2.4): 영상에서 음원만 뽑기
+    "mode": "video",  # 화면 탭: video / music
+    "music_format": "mp3", "audio_quality": "320", "music_dir": "",  # 빈 값 = 기본 음악 폴더
+    "music_cover": True, "music_tags": True,  # 앨범 커버(썸네일) 넣기, 곡 정보(제목·가수) 넣기
+    "add_metadata": False, "embed_cover": False,  # 항목별: 위 두 설정이 실제 작업에 적용된 값
+    "auto_find": True,  # 받기에 실패하면 자동으로 사이트에서 영상 찾아 받기
     "schema_version": SETTINGS_SCHEMA_VERSION,
 }
-FORMATS = ["mp4", "webm", "mkv", "mp3", "m4a"]
+VIDEO_FORMATS = ("mp4", "webm", "mkv")
+AUDIO_FORMATS = ("mp3", "m4a", "opus", "flac", "wav")   # 음악 탭 (v2.4)
+FORMATS = list(VIDEO_FORMATS + AUDIO_FORMATS)
+AUDIO_QUALITIES = ("320", "256", "192", "128", "best")    # kbps, best=원본 그대로(가능하면 다시 인코딩 안 함)
 MAX_CONNECTIONS = 16
 AUTO_FRAGMENT_CONNECTIONS = 8   # HLS/DASH 조각 동시 다운로드 (자동)
 AUTO_HTTP_CONNECTIONS = 4       # 직접 파일(mp4, 유튜브 DASH 등) 나눠 받기 연결 수 (자동)
 COOKIE_SOURCES = ["chrome", "edge", "firefox", "none"]
-_BOOL_KEYS = ("audio_only", "playlist", "subtitles", "clipboard_watch", "topmost", "thumbnail", "open_when_done", "large_font", "embed_chapters", "window_maximized", "ytdlp_auto_update", "auto_preview", "record_fallback", "app_profile")
+_BOOL_KEYS = ("audio_only", "playlist", "subtitles", "clipboard_watch", "topmost", "thumbnail", "open_when_done", "large_font", "embed_chapters", "window_maximized", "ytdlp_auto_update", "auto_preview", "record_fallback", "app_profile", "music_cover", "music_tags", "add_metadata", "embed_cover", "auto_find")
 FILENAME_STYLES = {"title": "제목만", "title_date": "제목 (올린 날짜)", "title_id": "제목 [영상 ID]"}
 SESSION_DIR = APP_DIR / "sessions"          # 브라우저로 찾은 영상용 쿠키 파일(3일 뒤 정리)
 BROWSER_PROFILE = APP_DIR / "browser-profile"  # 브라우저 창 찾기 전용 프로필(평소 브라우저와 분리)
@@ -225,6 +271,18 @@ def validate_settings(raw) -> dict:
             cleaned = ""  # 잘라서 엉뚱한 폴더가 되는 것보다 기본값으로 (45회차)
         if cleaned.strip():
             s["out_dir"] = os.path.abspath(Path(os.path.expandvars(cleaned)).expanduser())
+    if isinstance(raw.get("music_dir"), str) and _clean_str(raw["music_dir"]).strip():
+        _md = _clean_str(raw["music_dir"].strip())
+        if len(_md) <= 1024:
+            s["music_dir"] = os.path.abspath(Path(os.path.expandvars(_md)).expanduser())
+    s["mode"] = "music" if raw.get("mode") == "music" else "video"
+    s["music_format"] = _valid_choice(raw, "music_format", list(AUDIO_FORMATS), s["music_format"])
+    if "mode" not in raw and (raw.get("audio_only") in (True, "true", "1") or raw.get("format") in AUDIO_FORMATS):
+        # 2.3 이전 '소리만' 설정 → 음악 탭으로 옮긴다
+        s["mode"] = "music"
+        if raw.get("format") in AUDIO_FORMATS and "music_format" not in raw:
+            s["music_format"] = raw["format"]
+    s["audio_quality"] = _valid_choice(raw, "audio_quality", list(AUDIO_QUALITIES), s["audio_quality"])
     s["quality"] = _valid_choice(raw, "quality", QUALITIES, s["quality"])
     s["format"] = _valid_choice(raw, "format", FORMATS, s["format"])
     s["cookies"] = _valid_choice(raw, "cookies", COOKIE_SOURCES, "none" if "cookies" in raw else s["cookies"])  # 모르는 값은 쿠키 켜짐으로 뒤집지 않음
@@ -604,7 +662,11 @@ def format_selector(quality: str, audio_only: bool = False, ffmpeg: bool = True,
     선택한 컨테이너에 못 들어가는 코덱 폴백은 넣지 않는다:
     mp4만 있는 사이트에서 webm을 고르면 변환 실패+깨진 잔재가 남았다."""
     if audio_only:
-        return "bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio/best" if fmt == "m4a" else "bestaudio/best"
+        if fmt == "m4a":
+            return "bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio/best"
+        if fmt == "opus":  # 다시 인코딩 없이 그대로 담기게 opus 원본을 먼저
+            return "bestaudio[acodec^=opus]/bestaudio/best"
+        return "bestaudio/best"
     if not ffmpeg:  # 합치기 불가 -> 선택한 컨테이너 단일 파일만 (확장자 불일치 방지)
         ext = fmt if fmt in ("mp4", "webm", "mkv") else "mp4"
         return f"best[ext={ext}][vcodec!=?none]"  # 음원 전용이 영상 컨테이너로 저장되지 않게, 코덱 미상은 통과 (70회차 A)
@@ -1640,7 +1702,7 @@ class DownloadQueue:
             for j in self._items:
                 st = j.get("settings") if isinstance(j.get("settings"), dict) else {}
                 out.append({"id": j["id"], "url": j["url"],
-                            "quality": st.get("quality"), "format": st.get("format"),
+                            "quality": st.get("quality"), "format": st.get("format"), "audio_quality": st.get("audio_quality"),
                             "audio_only": bool(st.get("audio_only")),
                             "out_dir": st.get("out_dir")})
             return out
@@ -2401,8 +2463,8 @@ def _valid_proxy(proxy: str) -> bool:
 def _final_ext(settings):
     """후처리 뒤 최종 파일 확장자 (점 없음)."""
     fmt = settings.get("format", "mp4")
-    if settings.get("audio_only") or fmt in ("mp3", "m4a"):
-        return fmt if fmt in ("mp3", "m4a") else "mp3"
+    if settings.get("audio_only") or fmt in AUDIO_FORMATS:
+        return fmt if fmt in AUDIO_FORMATS else "mp3"
     return fmt if fmt in ("mp4", "webm", "mkv") else "mp4"
 
 def _prune_subtitle_variants(info):
@@ -2439,17 +2501,35 @@ def _prune_subtitle_variants(info):
 def _apply_format_opts(opts, settings, ffmpeg):
     """파일 종류/음원/재생목록/썸네일/자막 등 후처리 옵션."""
     fmt = settings.get("format", "mp4")
-    audio = bool(settings.get("audio_only")) or fmt in ("mp3", "m4a")
+    audio = bool(settings.get("audio_only")) or fmt in AUDIO_FORMATS
     if audio:
-        opts["postprocessors"] = [{"key": "FFmpegExtractAudio",
-                                   "preferredcodec": fmt if fmt in ("mp3", "m4a") else "mp3"}]
+        codec = fmt if fmt in AUDIO_FORMATS else "mp3"
+        pp = {"key": "FFmpegExtractAudio", "preferredcodec": "vorbis" if codec == "ogg" else codec}
+        aq = str(settings.get("audio_quality") or "320")
+        if codec in ("mp3", "m4a", "opus"):
+            # 원본(best): mp3는 최고 VBR(V0), m4a/opus는 같은 코덱이면 다시 인코딩 없이 그대로 담는다
+            pp["preferredquality"] = "0" if aq == "best" else aq
+        opts["postprocessors"] = [pp]
+        if settings.get("add_metadata") and ffmpeg:
+            opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": True,
+                                           "add_chapters": False, "add_infojson": False})
+        if settings.get("embed_cover") and ffmpeg and codec != "wav":
+            # yt-dlp 커버 넣기: mp3=ffmpeg, m4a=mutagen 또는 ffprobe+ffmpeg, opus/flac=mutagen만.
+            # 도구가 없으면 커버 단계에서 받은 음원까지 실패 처리되므로 미리 빼고 커버 없이 저장한다.
+            if codec in ("opus", "flac") and not _has_mutagen():
+                log("앨범 커버: Opus/FLAC에 커버를 넣으려면 mutagen이 필요해 커버 없이 저장합니다.", level="WARN")
+            elif codec == "m4a" and not _has_mutagen() and not _probe_beside(ffmpeg):
+                log("앨범 커버: M4A에 커버를 넣을 도구(mutagen/ffprobe)가 없어 커버 없이 저장합니다.", level="WARN")
+            else:
+                opts["writethumbnail"] = True  # 앨범 커버로 넣은 뒤 그림 파일은 지운다
+                opts["postprocessors"].append({"key": "EmbedThumbnail", "already_have_thumbnail": False})
     elif fmt in ("mp4", "webm", "mkv"):
         opts["merge_output_format"] = fmt
         if ffmpeg:  # 단일 파일로 받아도 선택한 컨테이너로 맞춤 (조용한 확장자 불일치 방지)
             opts["postprocessors"] = [{"key": "FFmpegVideoRemuxer", "preferedformat": fmt}]  # 재인코딩이 아닌 컨테이너 교체만
     if settings.get("playlist"):
         opts["playlistend"] = int(settings.get("playlist_limit") or 100)  # 무한 재생목록 방지 상한
-    if settings.get("thumbnail"):
+    if settings.get("thumbnail") and not (audio and settings.get("embed_cover")):
         opts["writethumbnail"] = True
         if ffmpeg and (audio or fmt in ("mp4", "mkv", "m4a", "mp3")):  # webm은 썸네일 임베드 미지원
             opts.setdefault("postprocessors", []).append(
@@ -2645,7 +2725,7 @@ def build_opts(settings: dict, progress_hook=None, cookies_override="__keep__", 
         raise ValueError(f"저장 폴더를 만들 수 없습니다: {out} ({e.strerror or e}). 다른 폴더를 선택하세요.") from None
     ffmpeg = has_ffmpeg()
     fmt = settings.get("format", "mp4")
-    audio = bool(settings.get("audio_only")) or fmt in ("mp3", "m4a")
+    audio = bool(settings.get("audio_only")) or fmt in AUDIO_FORMATS
     opts = {
         "paths": {"home": str(out)}, "outtmpl": (("%(playlist_index&{:03d} - |)s%(title,display_id,id|영상).40s [%(id,display_id|unknown)s]" if settings.get("playlist") else "%(title,display_id,id|영상).40s [%(id,display_id|unknown)s]") + _outtmpl_suffix + ".%(ext)s"),
         "noplaylist": not settings.get("playlist"),
@@ -3307,6 +3387,7 @@ def download_one(url, settings, on_status=None, progress_hook=None, cancel_flag=
     if top:
         _RESULT_FILES.active, _RESULT_FILES.files = True, []
         _TRACE.lines, _TRACE.notes, _TRACE.started, _TRACE.sniff_err = [], [], datetime.now(), None
+        _TRACE.sniff_ran = False
     try:
         with _file_lock(_lock_name, timeout=0) as locked:
             if not locked:
@@ -3357,7 +3438,68 @@ def _download_one_inner(url, settings, on_status=None, progress_hook=None, cance
         sn = _sniff_download(pu, sub, on_status, progress_hook, cancel_flag, 0, _st)
         if sn is not None and (sn.ok or getattr(sn, "cancelled", False)):
             return sn
+    if (isinstance(r, DownloadResult) and not r.ok and not getattr(r, "cancelled", False) and _depth == 0
+            and settings.get("auto_find", True) and not pu and r.category not in _AUTO_FIND_SKIP
+            and not re.search(r"\.(?:mp4|webm|mov|mkv|m4v|mp3|m4a|m3u8|mpd|ts|avi|flv)$", urlparse(url).path, re.I)):
+        af = _auto_find_download(url, settings, on_status, progress_hook, cancel_flag)
+        if af is not None:
+            return af
     return r
+
+_AUTO_FIND_SKIP = frozenset({"disk", "permission", "proxy", "drm", "paid", "private", "password", "geo", "live",
+                             "exists", "busy", "ffmpeg", "rate_limited", "dns", "path_too_long", "login", "bot"})
+
+def _auto_find_download(url, settings, on_status, progress_hook, cancel_flag):
+    """받기에 실패하면 [사이트에서 영상 찾기]와 같은 방법으로 페이지의 영상을 찾아 대표 영상을 받는다 (v2.4).
+    yt-dlp만 연결이 끊기는 사이트, 추출기가 없는 사이트 등. 못 찾거나 못 받으면 None(원래 안내를 쓴다)."""
+    def _st(m):
+        log(m)
+        if on_status:
+            with contextlib.suppress(Exception):
+                on_status(m)
+    _st("받지 못해서 사이트에서 영상을 자동으로 찾아봅니다...")
+    try:
+        items, note = scan_page(url, settings, cancel_flag=cancel_flag, limit=50,
+                                deep=False if getattr(_TRACE, "sniff_ran", False) else "auto", on_status=_st)
+    except Cancelled:
+        return DownloadResult(False, "취소됨", cancelled=True)
+    except Exception as e:
+        log(f"자동 영상 찾기 실패: {type(e).__name__}: {e}", level="WARN")
+        return None
+    try:
+        import sniff as _sn
+        _ad = _sn._AD_URL
+    except Exception:
+        _ad = None
+    key = canonical_url_key(url)
+    cands = [it for it in items or [] if isinstance(it.get("url"), str) and not it.get("is_live") and not it.get("ad")
+             and canonical_url_key(it["url"]) != key and not (_ad and _ad.search(it["url"]))]
+    _trace_note("자동 영상 찾기", {"찾은 수": len(items or []), "후보": [redact_url(it["url"]) for it in cands[:10]],
+                                "안내": note})
+    if not cands:
+        _st("자동으로 찾아봤지만 받을 수 있는 영상을 찾지 못했습니다.")
+        return None
+    cands.sort(key=lambda it: it.get("kind") == "record")  # 재생 녹화는 오래 걸려 맨 뒤
+    n = len(cands)
+    _st(f"사이트에서 영상 {n}개를 찾았습니다. " + ("대표 영상을 받습니다." if n > 1 else "받습니다."))
+    for it in cands[:3]:
+        if cancel_flag and cancel_flag():
+            return DownloadResult(False, "취소됨", cancelled=True)
+        sub = dict(settings)
+        sub.update(it.get("extra") or {})
+        if it.get("referer") and not sub.get("referer"):
+            sub["referer"] = it["referer"]
+        if it.get("save_title") and not settings.get("title_hint"):
+            sub["title_hint"] = it["save_title"]
+        rr = download_one(it["url"], sub, on_status, progress_hook=progress_hook, cancel_flag=cancel_flag, _depth=1)
+        if getattr(rr, "cancelled", False):
+            return rr
+        if rr.ok:
+            more = n - 1
+            msg = rr.message + " (자동으로 사이트에서 찾아 받음" + (
+                f" · 다른 영상 {more}개는 [사이트에서 영상 찾기]에서 고를 수 있음" if more else "") + ")"
+            return DownloadResult(True, msg, partial=getattr(rr, "partial", False))
+    return None
 
 def _download_one_core(url, settings, on_status=None, progress_hook=None, cancel_flag=None, _depth=0):
     """yt-dlp 시도(쿠키 폴백 포함) -> 실패 시 페이지 직접 탐색. (성공여부, 제목/오류안내)"""
@@ -3379,7 +3521,7 @@ def _download_one_core(url, settings, on_status=None, progress_hook=None, cancel
             return _fb
         return DownloadResult(False, _fb.message + " yt-dlp가 설치되어 있지 않습니다."
                               " 로더실행.bat으로 실행하면 자동 설치됩니다.", category="extractor")
-    if (settings.get("audio_only") or settings.get("format") in ("mp3", "m4a")) and not has_ffmpeg():
+    if (settings.get("audio_only") or settings.get("format") in AUDIO_FORMATS) and not has_ffmpeg():
         return DownloadResult(False, "소리만 변환에는 ffmpeg가 필요합니다. " + ffmpeg_hint(), category="ffmpeg")
     ok_disk, disk_msg = check_disk(settings["out_dir"])
     if not ok_disk:
@@ -3443,7 +3585,7 @@ def _try_fallback(url, settings, on_status, progress_hook, cancel_flag, depth, s
     """페이지 직접 탐색 폴백. 실패하면 원래 yt-dlp 오류 안내를 우선한다."""
     try:
         status("페이지에서 영상을 직접 찾습니다...")
-        if (settings.get("format") in ("mp3", "m4a", "webm", "mkv") or settings.get("audio_only")
+        if (settings.get("format") in AUDIO_FORMATS + ("webm", "mkv") or settings.get("audio_only")
                 or settings.get("subtitles") or settings.get("thumbnail") or settings.get("embed_chapters")
                 or settings.get("quality") not in (None, "최고화질")):
             status("안내: 페이지 직접 탐색으로 받으면 화질·파일 종류·소리만 변환·자막·썸네일·챕터 옵션이 적용되지 않을 수 있습니다.")
@@ -3458,7 +3600,7 @@ def _try_fallback(url, settings, on_status, progress_hook, cancel_flag, depth, s
             result = fb if isinstance(fb, DownloadResult) else DownloadResult(True, msg)
             _fmt = settings.get("format")
             _exts = re.findall(r"\.(mp4|webm|mkv|mov|m4v)\b", msg.lower())
-            if (settings.get("audio_only") or _fmt in ("mp3", "m4a")) and _exts:
+            if (settings.get("audio_only") or _fmt in AUDIO_FORMATS) and _exts:
                 result = DownloadResult(True, msg + " (소리만 변환이 적용되지 않아 영상 파일로 저장됨)",
                                         category=result.category, rate_limited=result.rate_limited,
                                         retry_after=result.retry_after, partial=True)
@@ -3527,6 +3669,7 @@ def _sniff_download(url, settings, on_status, progress_hook, cancel_flag, depth,
     if res.get("error") == "취소됨":
         return DownloadResult(False, "취소됨", cancelled=True)
     _trace_note(f"브라우저 찾기 결과 ({redact_url(url)})", _sniff_summary(res))
+    _TRACE.sniff_ran = True
     if res.get("error") and not res.get("items") and not res.get("recordable") and not res.get("drm"):
         _TRACE.sniff_err = res["error"]
     origin = _origin_of(url)
@@ -3676,6 +3819,58 @@ def write_failure_report(url, settings, result) -> str:
     except Exception as e:
         log(f"실패 기록 파일을 만들지 못했습니다: {e}", level="WARN")
         return ""
+
+def move_to_trash(paths):
+    """파일을 휴지통으로 보낸다(되살릴 수 있게). 반환 (옮긴 수, 실패한 경로 목록).
+    윈도우: 셸 휴지통(SHFileOperation, FOF_ALLOWUNDO). 그 밖: freedesktop 휴지통(~/.local/share/Trash)."""
+    moved, failed = 0, []
+    files = [str(p) for p in dict.fromkeys(paths or []) if p and os.path.isfile(str(p))]
+    if not files:
+        return 0, []
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            class SHFILEOPSTRUCTW(ctypes.Structure):
+                _fields_ = [("hwnd", wintypes.HWND), ("wFunc", ctypes.c_uint), ("pFrom", wintypes.LPCWSTR),
+                            ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                            ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+            for f in files:
+                op = SHFILEOPSTRUCTW()
+                op.wFunc = 3  # FO_DELETE
+                op.pFrom = os.path.abspath(f) + "\0"  # 이중 널 종료 목록
+                op.fFlags = 0x40 | 0x10 | 0x04 | 0x400  # ALLOWUNDO|NOCONFIRMATION|SILENT|NOERRORUI
+                rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+                if rc == 0 and not op.fAnyOperationsAborted and not os.path.exists(f):
+                    moved += 1
+                else:
+                    failed.append(f)
+        except Exception as e:
+            log(f"휴지통으로 옮기기 실패: {e}", level="WARN")
+            failed = [f for f in files if os.path.exists(f)]
+            moved = len(files) - len(failed)
+        return moved, failed
+    from urllib.parse import quote as _q
+    trash = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "Trash"
+    for f in files:
+        try:
+            (trash / "files").mkdir(parents=True, exist_ok=True)
+            (trash / "info").mkdir(parents=True, exist_ok=True)
+            name = Path(f).name
+            dest = trash / "files" / name
+            n = 1
+            while dest.exists() or (trash / "info" / (dest.name + ".trashinfo")).exists():
+                n += 1
+                dest = trash / "files" / f"{Path(name).stem} ({n}){Path(name).suffix}"
+            (trash / "info" / (dest.name + ".trashinfo")).write_text(
+                "[Trash Info]\nPath=" + _q(os.path.abspath(f)) + "\nDeletionDate="
+                + datetime.now().strftime("%Y-%m-%dT%H:%M:%S") + "\n", encoding="utf-8")
+            shutil.move(f, dest)
+            moved += 1
+        except Exception as e:
+            log(f"휴지통으로 옮기기 실패: {f}: {e}", level="WARN")
+            failed.append(f)
+    return moved, failed
 
 def _fmt_clock(sec):
     sec = int(max(0, sec or 0))
@@ -6439,7 +6634,7 @@ def preview_restore_settings(backup_path, current=None):
             if _k not in raw:
                 new[_k] = cur.get(_k, DEFAULT_SETTINGS[_k])
         # GUI 적용 시 audio 트레이스가 format을 mp3로 바꾸는 정규화를 미리보기에도 반영 (67회차 B)
-        if new.get("audio_only") and new.get("format") not in ("mp3", "m4a"):
+        if new.get("audio_only") and new.get("format") not in AUDIO_FORMATS:
             new["format"] = "mp3"
         diff = []
         # 민감 항목(프록시/쿠키/저장 폴더)을 맨 앞에: 잘려서 숨지 않게

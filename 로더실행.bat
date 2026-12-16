@@ -4,7 +4,7 @@ where python >nul 2>nul
 if errorlevel 1 goto nopython
 rem 확인은 파이썬 한 번에 모아서 (yt-dlp를 불러오지 않고 설치 여부만 봐서 빠름)
 set NEED=
-for /f "usebackq delims=" %%A in (`python -c "import sys,time,pathlib,importlib.util as u;p=pathlib.Path.home()/'.video-downloader'/'.ytdlp-checked';n=[];n+=[] if sys.version_info>=(3,10) else ['old'];n+=['install'] if not u.find_spec('yt_dlp') else ([] if p.exists() and time.time()-p.stat().st_mtime<7*86400 else ['upgrade']);n+=[] if u.find_spec('PIL') else ['pillow'];print('+'.join(n) or 'ok')"`) do set NEED=%%A
+for /f "usebackq delims=" %%A in (`python -c "import sys,time,pathlib,importlib.util as u;p=pathlib.Path.home()/'.video-downloader'/'.ytdlp-checked';n=[];n+=[] if sys.version_info>=(3,10) else ['old'];n+=['install'] if not u.find_spec('yt_dlp') else ([] if p.exists() and time.time()-p.stat().st_mtime<7*86400 else ['upgrade']);n+=[] if u.find_spec('PIL') and u.find_spec('mutagen') else ['pillow'];print('+'.join(n) or 'ok')"`) do set NEED=%%A
 if not defined NEED set NEED=ok
 echo %NEED%| find "old" >nul
 if not errorlevel 1 goto oldpython
@@ -39,7 +39,7 @@ goto pillow
 :pillow
 rem 썸네일 미리보기용 Pillow (없어도 프로그램은 동작, 실패해도 계속)
 echo %NEED%| find "pillow" >nul
-if not errorlevel 1 python -m pip install -q pillow >nul 2>nul
+if not errorlevel 1 python -m pip install -q pillow mutagen >nul 2>nul
 start "" pythonw gui.py
 exit /b 0
 

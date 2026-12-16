@@ -41,7 +41,7 @@ jobs:
           python-version: "3.12"
       - name: 의존성 설치
         if: steps.ver.outputs.build == 'true'
-        run: pip install "yt-dlp>=2025.01.01" "pillow>=10"
+        run: pip install "yt-dlp>=2025.01.01" "pillow>=10" "mutagen>=1.47"
       - name: 테스트
         if: steps.ver.outputs.build == 'true'
         # 윈도우에서 처음 도는 테스트라 실패해도 exe는 만든다(결과는 Actions 기록에서 확인 후 고침)

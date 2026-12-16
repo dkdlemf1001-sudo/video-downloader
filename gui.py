@@ -1,16 +1,27 @@
 """영상 다운로드 로더 - 프로그램형 UI (대기열/설정저장/클립보드 감지)"""
 import contextlib, os, queue, re, subprocess, sys, threading, tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, font as tkfont
 from pathlib import Path
 from core import (QUALITIES, VERSION, ffmpeg_hint, Cancelled, DownloadQueue, HostCooldown, _valid_proxy, backup_settings, download_one,
                   canonical_url_key, fetch_metadata, fetch_thumbnail_png, has_ffmpeg, host_of, human_eta, human_size, is_rate_limited, acquire_instance_lock, _url_has_secret, load_queue_state, load_settings_with_status, log, read_log_tail, reset_settings, redact_url, save_queue_state,
-                  save_settings, search_history, split_urls, delete_history, scan_page, error_category, browse_page)
+                  save_settings, search_history, split_urls, delete_history, scan_page, error_category, browse_page,
+                  VIDEO_FORMATS, AUDIO_FORMATS, AUDIO_QUALITIES, job_settings_for_mode)
+from widgets import RoundButton, Dropdown, CheckBox, TabBar, Segmented, ThinBar, draw_round, load_private_fonts, pick_fonts
 
-BG, CARD, FG, MUTED, ACCENT = "#1e1e2e", "#2a2a3e", "#e6e6f0", "#c2c2d4", "#6558d3"  # 대비 강화
-HEADER, SURFACE, BORDER = "#161624", "#22223a", "#3a3a55"  # 2.0 카드형 화면
+BG, CARD, FG, MUTED, ACCENT = "#17171f", "#22222d", "#ececf3", "#a3a3b8", "#6c5ce7"  # 2.4 차분한 무채색 + 보라 포인트
+HEADER, SURFACE, BORDER = "#121219", "#2b2b38", "#33333f"
+BTN, BTN_HOVER = "#30303e", "#3a3a4a"
+CARD_ITEM = "#272733"  # 목록 판 안 카드
 STATE_COLORS = {"active": "#a99aff", "queued": "#c2c2d4", "paused": "#f9d77e", "cooldown": "#f9d77e",
                 "ok": "#7ee2a8", "partial": "#f9d77e", "failed": "#ff9b9b", "cancelled": "#c2c2d4"}
 FONT = "맑은 고딕"
+FONT_SEMI = None  # Pretendard SemiBold가 따로 잡히면 그 이름 (App 시작 때 정함)
+
+def _raise(w):
+    """창 쌓임 순서를 위로 (Canvas는 lift가 도형 올리기라 Tk 명령을 직접 쓴다)."""
+    with contextlib.suppress(Exception):
+        w.tk.call("raise", w._w)
+
 
 class Tooltip:
     """마우스/키보드 포커스 설명 툴팁. 포커스는 지연 표시해 시작 화면을 가리지 않는다 (62회차).
@@ -93,7 +104,15 @@ def _default_manifest_url():
 
 class App(tk.Tk):
     def __init__(self):
+        global FONT, FONT_SEMI
+        load_private_fonts()  # 윈도우: 프로그램에 든 Pretendard를 이 프로세스에서만 등록
         super().__init__()
+        with contextlib.suppress(Exception):
+            _fam, _semi, _ = pick_fonts(self)
+            FONT, FONT_SEMI = _fam, _semi
+            for _n in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkTooltipFont"):
+                with contextlib.suppress(Exception):
+                    tkfont.nametofont(_n).configure(family=FONT)
         self.settings, self._settings_state = load_settings_with_status()
         self._settings_base = dict(self.settings)  # stale 덮어쓰기 방지용 기준점
         self.fs = 13 if self.settings.get("large_font") else 10  # 큰 글씨 모드
@@ -132,6 +151,11 @@ class App(tk.Tk):
         if self.settings.get("topmost"):
             self.attributes("-topmost", True)
         style = ttk.Style(self); style.theme_use("clam")
+        style.configure("Thin.Horizontal.TProgressbar", troughcolor=SURFACE, background="#8f7ff5", thickness=6,
+                        bordercolor=HEADER, lightcolor="#8f7ff5", darkcolor="#8f7ff5")
+        style.configure("Vertical.TScrollbar", troughcolor=BG, background=BTN, bordercolor=BG, arrowcolor=MUTED,
+                        lightcolor=BTN, darkcolor=BTN, gripcount=0)
+        style.map("Vertical.TScrollbar", background=[("active", BTN_HOVER)])
         style.configure("TProgressbar", troughcolor=CARD, background="#a99aff", thickness=14,  # 트랙 대비 3:1 이상 (70회차 B)
                         bordercolor=BORDER, lightcolor="#a99aff", darkcolor="#a99aff")
         style.configure("TCheckbutton", background=BG, foreground=FG, font=(FONT, self.fs))
@@ -185,8 +209,10 @@ class App(tk.Tk):
         self.after(1500, self._watch_clipboard)
         self.after(5000, self._startup_update_checks)
         self.after(1500, self._ffmpeg_first_run)
-        if not has_ffmpeg():
-            self.write(f"안내: ffmpeg가 없어 단일 파일 화질로 받습니다. 최고화질/mp3는 {ffmpeg_hint()}")
+        def _ff_note():  # ffmpeg 확인은 프로그램을 한 번 실행해 봐서 느리다: 창을 먼저 띄운 뒤 백그라운드에서
+            if not has_ffmpeg():
+                self.events.put(("log", f"안내: ffmpeg가 없어 단일 파일 화질로 받습니다. 최고화질/음원 변환은 {ffmpeg_hint()}"))
+        self.after(600, lambda: threading.Thread(target=_ff_note, daemon=True).start())
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._icon(); self._menu(); self._shortcuts()
         self.write("영상 URL을 붙여넣고 [다운로드]를 누르세요. 여러 개를 한 번에 넣으면 순서대로 받습니다.")
@@ -197,23 +223,26 @@ class App(tk.Tk):
             self.after(400, self._welcome)
 
     # ---------- 화면 ----------
-    def _btn(self, parent, text, cmd, accent=False, ghost=None, small=False):
-        """버튼 공통 모양. accent=주 동작, ghost=배경색과 같은 납작한 도구 버튼, small=카드 안 작은 버튼."""
-        _bg = ACCENT if accent else (ghost or (SURFACE if small else CARD))
-        b = tk.Button(parent, text=text, command=cmd, relief="flat", padx=8 if small else 12, pady=3 if small else 7,
-                         highlightthickness=2, highlightcolor="#9d8cff",
-                         highlightbackground=ghost or (CARD if small else BG),
-                         bg=_bg, fg="white" if accent else FG,
-                         activebackground="#5f4bd6" if accent else "#3a3a52",  # 흰 글자 대비 6.1:1 (70회차 B)
-                         activeforeground="white" if accent else FG,
-                         disabledforeground="#a8a8c0", bd=0,
-                         font=(FONT, max(9, self.fs - 1) if small else self.fs, "bold" if accent else "normal"), cursor="hand2")
-        b.bind("<Return>", lambda e: (b.invoke(), "break")[1])  # 포커스된 버튼은 Enter로 실행
-        def _cursor(_e=None, _b=b):
-            with contextlib.suppress(Exception):
-                _b.config(cursor="" if str(_b.cget("state")) == "disabled" else "hand2")
-        b.bind("<Enter>", _cursor, add="+")
-        b.after_idle(_cursor)
+    def _f(self, d=0, w="normal"):
+        """글꼴: d=기본 크기에서 더하고 뺄 값, w=normal/semi/bold. semi는 Pretendard SemiBold가 있으면 그것."""
+        size = max(8, self.fs + d)
+        if w == "semi":
+            return (FONT_SEMI, size) if FONT_SEMI else (FONT, size, "bold")
+        return (FONT, size, "bold") if w == "bold" else (FONT, size)
+
+    def _btn(self, parent, text, cmd, accent=False, ghost=None, small=False, danger=False):
+        """둥근 버튼 공통 모양. accent=주 동작, ghost=배경에 녹는 도구 버튼, small=판 안 작은 버튼."""
+        if accent:
+            kw = dict(bg=ACCENT, fg="white", activebackground="#7b6cf0", pressbackground="#5a4bd6",
+                      disabledbackground="#4a4475", font=self._f(0, "semi"), padx=18, pady=8)
+        elif ghost:
+            kw = dict(bg=ghost, fg=FG, activebackground="#262634", pressbackground="#1e1e2a",
+                      font=self._f(), padx=12, pady=6)
+        else:
+            kw = dict(bg=BTN, fg="#ffb4b4" if danger else FG, activebackground=BTN_HOVER, pressbackground="#28283a",
+                      disabledbackground="#272733", font=self._f(-1) if small else self._f(),
+                      padx=11 if small else 14, pady=5 if small else 8)
+        b = RoundButton(parent, text, cmd, radius=7, disabledforeground="#6e6e84", **kw)
         return b
 
     @staticmethod
@@ -237,24 +266,24 @@ class App(tk.Tk):
             w.bind("<ISO_Left_Tab>", lambda e, c=w: (_step(c, -1), "break")[1])
 
     def _apply_main_tab_order(self):
-        """접힘 상태까지 반영한 화면 순서 Tab (64회차)."""
-        seg = getattr(self, "_main_tab_seg", None)
-        if not seg:
+        """Tab 순서를 화면 순서대로 (모드·접힘 상태 반영)."""
+        if getattr(self, "_tabbar", None) is None:
             return
-        order = list(seg.get("header", [])) + list(seg["base"])
-        order += [seg["fmt"], seg["audio"]]  # 접혀도 화면 순서는 같다 (둘째 줄 맨 앞)
-        order += list(seg["checks"])
-        order += list(seg["row2"])
-        order += list(seg.get("tabs", []))
-        if getattr(self, "_srow_wrapped", False):
-            order += list(seg["srow_stay"]) + list(seg["srow_move"])
+        music = self._mode() == "music"
+        order = [self._b_hist, self._b_adv, self._b_help, self.mode_seg, self.folder_lbl,
+                 self.url, self._b_paste, self._dl_btn]
+        order += ([self.mfmt, self.aq, self.cookies, self._cb_play_m, self._cb_cover, self._cb_tags] if music
+                  else [self.quality, self.fmt, self.cookies, self._cb_play, self._cb_subs])
+        order += list(self._row2_left)
+        order += [self._tabbar]
+        if getattr(self, "_search_wrapped", False):
+            order += [self._search]
         else:
-            order += list(seg["srow_move"]) + list(seg["srow_stay"])
-        if seg.get("log_toggle") is not None:
-            order.append(seg["log_toggle"])
+            order.insert(order.index(self._tabbar) + 1, self._search)
+        order += [w for w in self._srow.pack_slaves() + self._srowb.pack_slaves() if isinstance(w, RoundButton)]
+        order.append(self._log_toggle)
         if getattr(self, "_log_shown", True):
-            order.append(seg["logbox"])  # 접힌 기록 칸에는 Tab이 가지 않게
-        order += list(seg.get("footer", []))
+            order.append(self.logbox)  # 접힌 기록 칸에는 Tab이 가지 않게
         self._tab_order(order)
 
     def _text_with_scroll(self, parent, **kw):
@@ -279,23 +308,19 @@ class App(tk.Tk):
         win.minsize(min(int(min_w * scale), w), min(int(min_h * scale), h))
 
     def _build(self):
+        F = lambda d=0, w="normal": self._f(d, w)
         # ---------- 하단 상태줄 (스크롤과 무관하게 항상 보임) ----------
         footer = tk.Frame(self, bg=HEADER, highlightthickness=1, highlightbackground=BORDER)
         footer.pack(side="bottom", fill="x")
         self._footer = footer
-        self.bar = ttk.Progressbar(footer, maximum=100)
-        self.bar.pack(fill="x", padx=16, pady=(10, 4))
-        self.status = tk.Label(footer, text="대기 중", bg=HEADER, fg=FG, anchor="w", font=(FONT, self.fs),
+        self.bar = ThinBar(footer, track=SURFACE, fill="#8f7ff5", height=4, bg=HEADER)
+        self.bar.pack(fill="x", padx=16, pady=(10, 8))
+        _frow = tk.Frame(footer, bg=HEADER); _frow.pack(fill="x", padx=16, pady=(0, 10))
+        self._footer_stats = tk.Label(_frow, text="", bg=HEADER, fg=MUTED, font=F(-1), anchor="e")
+        self._footer_stats.pack(side="right")
+        self.status = tk.Label(_frow, text="대기 중", bg=HEADER, fg=FG, anchor="w", font=F(),
                                wraplength=520, justify="left")
-        self.status.pack(fill="x", padx=16)  # 버튼 행과 분리: 긴 문구가 버튼을 압착하지 않게 (58회차)
-        _frow = tk.Frame(footer, bg=HEADER); _frow.pack(fill="x", padx=16, pady=(4, 10))
-        b_change = self._btn(_frow, "폴더 변경", self.change_folder, small=True); b_change.pack(side="right")
-        b_open = self._btn(_frow, "폴더 열기", self.open_folder, small=True); b_open.pack(side="right", padx=(0, 6))
-        self.folder_lbl = tk.Label(_frow, text=self._folder_text(), bg=HEADER, fg=MUTED, anchor="w", font=(FONT, self.fs), wraplength=520, justify="left", takefocus=1, highlightthickness=2, highlightcolor="#9d8cff", highlightbackground=HEADER)  # 전체 경로 툴팁을 키보드로도 (70회차 B)
-        self.folder_lbl.pack(side="left", fill="x", expand=True)
-        for b in (b_open, b_change):
-            b.config(highlightbackground=HEADER)
-        self._b_change = b_change
+        self.status.pack(side="left", fill="x", expand=True)
         # 큰 글씨+작은 화면에서 아래쪽(기록 칸 등)이 잘리지 않게 메인 영역 전체를 스크롤 가능하게
         canvas = tk.Canvas(self, bg=BG, highlightthickness=0, yscrollincrement=24)
         vscroll = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
@@ -355,170 +380,207 @@ class App(tk.Tk):
         self.bind_all("<FocusIn>", _focus_visible)
         # ---------- 헤더 ----------
         header = tk.Frame(root, bg=HEADER); header.pack(fill="x")
-        _hl = tk.Frame(header, bg=HEADER); _hl.pack(side="left", padx=18, pady=(12, 12))
+        _hl = tk.Frame(header, bg=HEADER)
         _brand = tk.Frame(_hl, bg=HEADER); _brand.pack(anchor="w")
-        tk.Label(_brand, text="↓", font=(FONT, 15 if self.fs <= 10 else 19, "bold"), bg=ACCENT, fg="white",
-                 width=2).pack(side="left", padx=(0, 10))
-        tk.Label(_brand, text="영상 다운로드", font=(FONT, 16 if self.fs <= 10 else 20, "bold"),
-                 bg=HEADER, fg=FG).pack(side="left")
-        self._subtitle = tk.Label(_hl, text="영상이나 사이트 주소를 붙여넣고 [다운로드]를 누르세요. 여러 개를 넣으면 순서대로 받습니다.",
-                                  bg=HEADER, fg=MUTED, font=(FONT, self.fs), wraplength=520, justify="left")
-        self._subtitle.pack(anchor="w", pady=(4, 0))
+        _logo = tk.Canvas(_brand, width=30, height=30, bg=HEADER, highlightthickness=0)
+        _logo.pack(side="left", padx=(0, 10))
+        draw_round(_logo, 0, 0, 30, 30, 8, ACCENT)
+        _logo.create_text(15, 15, text="↓", fill="white", font=F(3, "bold"))
+        tk.Label(_brand, text="영상 다운로드 로더", font=F(5, "bold"), bg=HEADER, fg=FG).pack(side="left")
+        self._subtitle = tk.Label(_hl, text="영상·음악을 주소 하나로 받습니다", bg=HEADER, fg=MUTED, font=F(-1),
+                                  wraplength=520, justify="left")
+        self._subtitle.pack(anchor="w", pady=(3, 0))
         _hr = tk.Frame(header, bg=HEADER); _hr.pack(side="right", padx=(0, 14))
-        b_hist = self._btn(root, "기록 검색", self._history, ghost=HEADER); b_hist.pack(in_=_hr, side="left", padx=2)
-        b_adv = self._btn(root, "고급 설정", self._advanced, ghost=HEADER); b_adv.pack(in_=_hr, side="left", padx=2)
-        b_help = self._btn(root, "도움말", self._help, ghost=HEADER); b_help.pack(in_=_hr, side="left", padx=2)
+        b_hist = self._btn(_hr, "기록", self._history, ghost=HEADER); b_hist.pack(side="left", padx=2)
+        b_adv = self._btn(_hr, "설정", self._advanced, ghost=HEADER); b_adv.pack(side="left", padx=2)
+        b_help = self._btn(_hr, "도움말", self._help, ghost=HEADER); b_help.pack(side="left", padx=2)
         self._b_help = b_help
         self._b_hist, self._b_adv = b_hist, b_adv
-        _hl.pack_forget(); _hl.pack(side="left", padx=18, pady=(12, 12))  # 오른쪽 도구 버튼이 먼저 자리를 잡게 (큰 글씨에서 잘림 방지)
+        _hl.pack(side="left", padx=20, pady=(14, 14))  # 오른쪽 도구 버튼이 먼저 자리를 잡게 (큰 글씨에서 잘림 방지)
         self._header, self._header_right = header, _hr
 
         # ---------- 입력 카드 ----------
         card = tk.Frame(root, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
         card.pack(fill="x", padx=16, pady=(14, 0))
         self._input_card = card
-        tk.Frame(card, bg=CARD, height=10).pack(side="bottom")  # 카드 아래 여백
-        row = tk.Frame(card, bg=CARD); row.pack(fill="x", padx=14, pady=(14, 10))
+        tk.Frame(card, bg=CARD, height=12).pack(side="bottom")  # 카드 아래 여백
+        top = tk.Frame(card, bg=CARD); top.pack(fill="x", padx=16, pady=(14, 0))
+        self.mode_seg = Segmented(top, [("video", "▶  영상"), ("music", "♪  음악")], self._set_mode,
+                                  font=F(0, "semi"), track=SURFACE, fg=FG, muted=MUTED, accent=ACCENT, bg=CARD)
+        self.mode_seg.pack(side="left")
+        # 저장 위치: 입력 칸 바로 위 오른쪽에 늘 보이게 (시판 다운로더처럼 받기 전에 확인)
+        _fw = tk.Frame(top, bg=CARD); _fw.pack(side="right")
+        tk.Label(_fw, text="저장 위치", bg=CARD, fg=MUTED, font=F(-1)).pack(side="left", padx=(0, 6))
+        self.folder_lbl = self._btn(_fw, self._folder_text(), self._folder_menu, small=True)
+        self.folder_lbl.pack(side="left")
+        self._b_change = self.folder_lbl
+        row = tk.Frame(card, bg=CARD); row.pack(fill="x", padx=16, pady=(12, 10))
         self._url_var = tk.StringVar()
-        self.url = tk.Entry(row, textvariable=self._url_var, font=(FONT, self.fs + 2), bg=SURFACE, fg=FG,
-                            insertbackground=FG, relief="flat", highlightthickness=2,
-                            highlightcolor="#9d8cff", highlightbackground=BORDER)
-        self.url.pack(side="left", fill="x", expand=True, ipady=9, padx=(0, 8))
+        _ub = tk.Frame(row, bg=SURFACE, highlightthickness=2, highlightcolor="#9d8cff", highlightbackground=BORDER)
+        _ub.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.url = tk.Entry(_ub, textvariable=self._url_var, font=F(2), bg=SURFACE, fg=FG,
+                            insertbackground=FG, relief="flat", highlightthickness=0, bd=0)
+        self.url.pack(fill="x", expand=True, ipady=9, padx=(10, 6))
+        self.url.bind("<FocusIn>", lambda e: _ub.config(highlightbackground="#9d8cff"), add="+")
+        self.url.bind("<FocusOut>", lambda e: _ub.config(highlightbackground=BORDER), add="+")
         self.url.bind("<Return>", lambda e: None if e.state & 4 else self.add())  # Ctrl+Enter는 bind_all이 처리 (이중 추가 방지)
         self.url.bind("<KeyRelease>", lambda e: self._thumb_url_changed(), add="+")
         self.url.focus_set()
         # 빈 주소 칸 안내문 (입력값에는 들어가지 않는 겹친 라벨)
-        self._url_ph = tk.Label(row, text="여기에 영상이나 사이트 주소를 붙여넣으세요 (여러 개 가능)",
-                                bg=SURFACE, fg="#9a9ab4", font=(FONT, self.fs + 1), cursor="xterm")
+        self._url_ph = tk.Label(_ub, text="여기에 영상이나 사이트 주소를 붙여넣으세요 (여러 개 가능)",
+                                bg=SURFACE, fg="#8a8aa4", font=F(1), cursor="xterm")
         self._url_ph.bind("<Button-1>", lambda e: (self.url.focus_set(), self.url.icursor("end"), "break")[2])
         self._url_var.trace_add("write", lambda *_: (self._sync_url_placeholder(), self._auto_preview_soon()))
         self.after_idle(self._sync_url_placeholder)
         b_paste = self._btn(row, "붙여넣기", self.paste); b_paste.pack(side="left", padx=(0, 6))
         self._dl_btn = self._btn(row, "다운로드", self.add, accent=True)
-        self._dl_btn.config(padx=20); self._dl_btn.pack(side="left")
+        self._dl_btn.config(padx=22); self._dl_btn.pack(side="left")
         self._b_paste = b_paste
 
-        opt = tk.Frame(card, bg=CARD); opt.pack(fill="x", padx=14)
-        tk.Label(opt, text="화질", bg=CARD, fg=FG, font=(FONT, self.fs)).pack(side="left")
-        self.quality = ttk.Combobox(opt, values=QUALITIES, width=9, state="readonly", font=(FONT, self.fs))
-        self.quality.set(self.settings.get("quality", "최고화질")); self.quality.pack(side="left", padx=(4, 12))
-        tk.Label(opt, text="로그인 정보", bg=CARD, fg=FG, font=(FONT, self.fs)).pack(side="left")
-        self._cookie_labels = {"chrome": "Chrome", "edge": "Edge", "firefox": "Firefox", "none": "사용 안 함"}
-        self.cookies = ttk.Combobox(opt, values=list(self._cookie_labels.values()), width=10, state="readonly", font=(FONT, self.fs))
-        self.cookies.set(self._cookie_labels.get(self.settings.get("cookies", "chrome"), "Chrome"))
-        self.cookies.pack(side="left", padx=(4, 12))
-        self.audio = tk.BooleanVar(value=bool(self.settings.get("audio_only"))
-                                   or self.settings.get("format") in ("mp3", "m4a"))
+        # 옵션: 영상/음악 탭마다 다른 줄 (좁으면 다음 줄로 흘러내림)
+        self.audio = tk.BooleanVar(value=self.settings.get("mode") == "music")
         self.playlist = tk.BooleanVar(value=self.settings.get("playlist", False))
         self.subs = tk.BooleanVar(value=self.settings.get("subtitles", False))
-        lbl_fmt = tk.Label(card, text="파일 종류", bg=CARD, fg=FG, font=(FONT, self.fs))
-        lbl_fmt.pack(in_=opt, side="left", padx=(4, 0)); self._lbl_fmt = lbl_fmt
-        self.fmt = ttk.Combobox(card, values=["mp4","webm","mkv","mp3","m4a"], width=6, state="readonly", font=(FONT, self.fs))
-        self.fmt.set(self.settings.get("format","mp4")); self.fmt.pack(in_=opt, side="left", padx=(4,12))
-        cb_audio = ttk.Checkbutton(card, text="소리만", variable=self.audio, style="Card.TCheckbutton"); cb_audio.pack(in_=opt, side="left")  # 좁으면 둘째 줄로 접기 위해 부모는 card
-        opt2 = tk.Frame(card, bg=CARD); opt2.pack(fill="x", padx=14, pady=(8, 0))
-        self._opt_row, self._opt2_row, self._cb_audio = opt, opt2, cb_audio
-        self._fmt_wrapped = False
-        self._audio_wrapped = False
-        cb_play = ttk.Checkbutton(card, text="재생목록 전체", variable=self.playlist, style="Card.TCheckbutton"); cb_play.pack(in_=opt2, side="left")
-        self._cb_play = cb_play
-        cb_subs = ttk.Checkbutton(card, text="자막 같이", variable=self.subs, style="Card.TCheckbutton"); cb_subs.pack(in_=opt2, side="left", padx=6)
         self.open_done = tk.BooleanVar(value=self.settings.get("open_when_done", False))
-        cb_open = ttk.Checkbutton(card, text="완료 후 폴더 열기", variable=self.open_done, style="Card.TCheckbutton"); cb_open.pack(in_=opt2, side="left", padx=6)
         self.large_font = tk.BooleanVar(value=self.settings.get("large_font", False))
-        cb_large = ttk.Checkbutton(card, text="큰 글씨(재실행 시 적용)", variable=self.large_font, style="Card.TCheckbutton",
-                        command=lambda: self.status.config(text="큰 글씨는 프로그램을 다시 실행하면 적용됩니다."))
-        cb_large.pack(in_=opt2, side="left", padx=6)
-        opt3 = tk.Frame(card, bg=CARD)  # 좁을 때만 셋째 줄로 접힘 (pack은 _layout_options가)
-        self._opt3_row = opt3
-        self._opt2_checks = [cb_play, cb_subs, cb_open, cb_large]
-        self._cb_subs, self._cb_open, self._cb_large = cb_subs, cb_open, cb_large
-        self._opt2_wrapped = False
-        self._prev_video_fmt = self.fmt.get() if self.fmt.get() not in ("mp3", "m4a") else "mp4"
-        def _fmt_selected(_e=None):
-            if self.fmt.get() in ("mp3", "m4a"):
-                self.audio.set(True)
-            else:
-                self._prev_video_fmt = self.fmt.get()
-                if self.audio.get():
-                    self.audio.set(False)
-                    self.status.config(text="파일 종류를 영상 형식으로 바꿔 소리만을 껐습니다.")
-        self.fmt.bind("<<ComboboxSelected>>", _fmt_selected)
-        def _audio_changed(*_):
-            if self.audio.get() and self.fmt.get() not in ("mp3", "m4a"):
-                self._prev_video_fmt = self.fmt.get(); self.fmt.set("mp3")
-            elif not self.audio.get() and self.fmt.get() in ("mp3", "m4a"):
-                self.fmt.set(self._prev_video_fmt)  # mkv 등이 mp4로 소실되지 않게 복원
-            self.quality.config(state="disabled" if self.audio.get() else "readonly")
-        self.audio.trace_add("write", _audio_changed)
-        self.quality.config(state="disabled" if self.audio.get() else "readonly")
-        # 위젯 변경 즉시(디바운스) 저장: 강제 종료/정전에도 "자동으로 기억" 약속 유지
+        self.music_cover = tk.BooleanVar(value=self.settings.get("music_cover", True))
+        self.music_tags = tk.BooleanVar(value=self.settings.get("music_tags", True))
+        optwrap = tk.Frame(card, bg=CARD); optwrap.pack(fill="x", padx=16)
+        self._optwrap = optwrap
+        optwrap.bind("<Configure>", lambda e: self.after_idle(self._layout_options), add="+")
+        def _group(parent, label, widget_factory):
+            g = tk.Frame(parent, bg=CARD)
+            tk.Label(g, text=label, bg=CARD, fg=MUTED, font=F(-1)).pack(side="left", padx=(0, 6))
+            w = widget_factory(g); w.pack(side="left")
+            return g, w
+        self._cookie_labels = {"chrome": "Chrome", "edge": "Edge", "firefox": "Firefox", "none": "사용 안 함"}
+        _dd = lambda g, values, labels=None, chars=None: Dropdown(g, values, labels=labels, font=F(), bg=SURFACE, fg=FG,
+                                                                  highlightbackground=CARD, menu_font=F(),
+                                                                  minwidth_chars=chars, pady=6)
+        # 영상 줄
+        ov = om = optwrap  # 영상·음악 옵션은 한 판에서 격자로 흘려 놓는다 (_flow_options)
+        g_q, self.quality = _group(ov, "화질", lambda g: _dd(g, QUALITIES))
+        g_f, self.fmt = _group(ov, "형식", lambda g: _dd(g, list(VIDEO_FORMATS), {"mp4": "MP4", "webm": "WebM", "mkv": "MKV"}))
+        g_c, self.cookies = _group(ov, "로그인", lambda g: _dd(g, list(self._cookie_labels.values())))
+        self._cb_play = CheckBox(ov, "재생목록 전체", self.playlist, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
+        self._cb_subs = CheckBox(ov, "자막 같이", self.subs, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
+        self.quality.set(self.settings.get("quality", "최고화질"))
+        self.fmt.set(self.settings.get("format") if self.settings.get("format") in VIDEO_FORMATS else "mp4")
+        self.cookies.set(self._cookie_labels.get(self.settings.get("cookies", "chrome"), "Chrome"))
+        self._opt_video_items = [g_q, g_f, g_c, self._cb_play, self._cb_subs]
+        # 음악 줄
+        _mf_labels = {"mp3": "MP3", "m4a": "M4A (AAC)", "opus": "Opus", "flac": "FLAC (무손실)", "wav": "WAV (무손실)"}
+        _aq_labels = {"320": "320kbps", "256": "256kbps", "192": "192kbps", "128": "128kbps", "best": "원본 그대로"}
+        g_mf, self.mfmt = _group(om, "형식", lambda g: _dd(g, list(AUDIO_FORMATS), _mf_labels))
+        g_aq, self.aq = _group(om, "음질", lambda g: _dd(g, list(AUDIO_QUALITIES), _aq_labels))
+        self._cb_play_m = CheckBox(om, "재생목록 전체", self.playlist, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
+        self._cb_cover = CheckBox(om, "앨범 커버 넣기", self.music_cover, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
+        self._cb_tags = CheckBox(om, "곡 정보(제목·가수) 넣기", self.music_tags, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
+        self.mfmt.set(self.settings.get("music_format", "mp3"))
+        self.aq.set(self.settings.get("audio_quality", "320"))
+        self._opt_music_items = [g_mf, g_aq, g_c, self._cb_play_m, self._cb_cover, self._cb_tags]
+        def _aq_state(*_):
+            # 무손실 형식은 음질(kbps)을 쓰지 않는다
+            self.aq.config(state="disabled" if self.mfmt.get() in ("flac", "wav") else "normal")
+        self.mfmt.bind("<<ComboboxSelected>>", _aq_state, add="+")
+        _aq_state()
+        # 옛 이름 호환 (정보 확인 잠금 등)
+        self._cb_audio = None
+        self._cb_open = self._cb_large = None
         def _save_soon(*_):
             if getattr(self, "_save_after", None):
                 self.after_cancel(self._save_after)
             self._save_after = self.after(600, lambda: self.collect_settings())
-        for var in (self.audio, self.playlist, self.subs, self.open_done, self.large_font):
+        self._save_soon = _save_soon
+        for var in (self.playlist, self.subs, self.open_done, self.large_font, self.music_cover, self.music_tags):
             var.trace_add("write", _save_soon)
-        for combo in (self.quality, self.cookies, self.fmt):
+        for combo in (self.quality, self.cookies, self.fmt, self.mfmt, self.aq):
             combo.bind("<<ComboboxSelected>>", lambda e: _save_soon(), add="+")
         # 정보 확인 뒤 옵션을 바꾸면 캡션·상태줄이 옛 설정 기준이 되지 않게 (69회차 B)
         for var in (self.audio, self.playlist, self.subs):
             var.trace_add("write", lambda *_: self._mark_preview_stale())
-        for combo in (self.quality, self.cookies, self.fmt):
+        for combo in (self.quality, self.cookies, self.fmt, self.mfmt, self.aq):
             combo.bind("<<ComboboxSelected>>", lambda e: self._mark_preview_stale(), add="+")
 
-        self.adv_lbl = tk.Label(card, text="", bg=CARD, fg=MUTED, anchor="w", font=(FONT, self.fs), wraplength=520, justify="left")
-        self.adv_lbl.pack(fill="x", padx=14, pady=(8, 0))
-        self._sync_adv_label()
-        row2 = tk.Frame(card, bg=CARD); row2.pack(fill="x", padx=14, pady=(10, 0))
-        b_find = self._btn(row2, "사이트에서 영상 찾기", self._find_videos); b_find.pack(side="left")
-        b_prev = self._btn(row2, "영상 정보 확인", self._preview); b_prev.pack(side="left", padx=(6, 0)); self._prev_btn = b_prev
+        row2 = tk.Frame(card, bg=CARD); row2.pack(fill="x", padx=16, pady=(12, 0))
+        b_find = self._btn(row2, "사이트에서 영상 찾기", self._find_videos, small=True); b_find.pack(side="left")
+        b_prev = self._btn(row2, "영상 정보 확인", self._preview, small=True); b_prev.pack(side="left", padx=(6, 0))
+        self._prev_btn = b_prev
         self._b_find = b_find
-        # 버튼 행 접기 상태는 유지하되(옛 레이아웃 호환) 입력 카드 버튼은 두 개라 접지 않는다
-        self._row2, self._row2_left = row2, [b_find, b_prev]
-        self._row2_right = []
+        self.adv_lbl = tk.Label(row2, text="", bg=CARD, fg=MUTED, anchor="e", font=F(-1), wraplength=360, justify="right")
+        self.adv_lbl.pack(side="right")
+        self._sync_adv_label()
+        self._row2, self._row2_left, self._row2_right = row2, [b_find, b_prev], []
         self._row2b = tk.Frame(card, bg=CARD)
         self._row2_wrapped = False
         # 썸네일 미리보기 (정보 확인 성공 시에만 표시, 실패하면 조용히 생략)
         self._thumb_frame = tk.Frame(card, bg=CARD)
         self._thumb_lbl = tk.Label(self._thumb_frame, bg=CARD)
         self._thumb_lbl.pack(side="left")
-        self._thumb_cap = tk.Label(self._thumb_frame, text="", bg=CARD, fg=MUTED, font=(FONT, self.fs),
+        self._thumb_cap = tk.Label(self._thumb_frame, text="", bg=CARD, fg=MUTED, font=F(),
                                    wraplength=320, justify="left")
         self._thumb_cap.pack(side="left", padx=(10, 0), anchor="n")
         self._thumb_img = None
 
-        # ---------- 다운로드 목록 ----------
-        dl_head = tk.Frame(root, bg=BG); dl_head.pack(fill="x", padx=16, pady=(18, 4))
-        tk.Label(dl_head, text="다운로드", bg=BG, fg=FG, font=(FONT, self.fs + 3, "bold")).pack(side="left")
-        tabs = tk.Frame(dl_head, bg=BG); tabs.pack(side="left", padx=(16, 0))
+        # ---------- 다운로드 목록: 크롬식 탭 + 붙은 판 ----------
+        dl_head = tk.Frame(root, bg=BG); dl_head.pack(fill="x", padx=16, pady=(20, 0))
         self._card_tab = "all"
-        self._tab_btns = {}
-        for key, label in (("all", "전체"), ("active", "받는 중"), ("done", "완료"), ("failed", "실패")):
-            tb = tk.Button(tabs, text=label, relief="flat", bd=0, padx=10, pady=4, cursor="hand2",
-                           font=(FONT, self.fs), highlightthickness=2, highlightcolor="#9d8cff",
-                           highlightbackground=BG, command=lambda k=key: self._set_card_tab(k))
-            tb.bind("<Return>", lambda e, _b=tb: (_b.invoke(), "break")[1])
-            tb.pack(side="left", padx=(0, 4))
-            self._tab_btns[key] = tb
-        srow = tk.Frame(root, bg=BG); srow.pack(fill="x", padx=16, pady=(4, 0))
-        self.cancel_btn = self._btn(srow, "현재 항목 취소", self.cancel_current, small=True)
-        self.cancel_btn.config(state="disabled"); self.cancel_btn.pack(side="right")
-        b_clear = self._btn(srow, "대기열 비우기", self.clear_queue, small=True); b_clear.pack(side="right", padx=(0, 6))
-        b_queue = self._btn(root, "대기열 보기", self._queue_window, small=True); b_queue.pack(in_=srow, side="right", padx=(0, 6))  # 접기 위해 부모는 root
-        self.resume_btn = self._btn(root, "대기열 다시 시작", lambda: self._toggle_pause(self.resume_btn), small=True)
-        self.resume_btn.config(state="disabled"); self.resume_btn.pack(in_=srow, side="right", padx=(0, 6))
-        for b in (self.resume_btn, b_queue, b_clear, self.cancel_btn):
-            b.config(highlightbackground=BG, padx=10, pady=5)
-        for b in (self.resume_btn, b_queue, b_clear, self.cancel_btn):  # Tab 순서 = 화면 왼쪽→오른쪽
-            b.tkraise()
-        self._srow = srow
-        self._srow_move = [self.resume_btn, b_queue]  # 좁으면 다음 줄로 접는 묶음
-        self._srow_stay = [b_clear, self.cancel_btn]
-        self._srowb = tk.Frame(root, bg=BG)
+        self._tabbar = TabBar(dl_head, [("all", "전체"), ("active", "받는 중"), ("queued", "대기"),
+                                        ("done", "완료"), ("failed", "실패")], self._set_card_tab,
+                              font=F(), font_sel=F(0, "semi"), panel=CARD, fg=FG, muted=MUTED, hover="#26263a",
+                              border=BORDER, accent=ACCENT, pill="#34344a", bg=BG)
+        self._tabbar.pack(side="left", anchor="s")
+        _sf = tk.Frame(root, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)  # 좁으면 판 안으로 옮김
+        _sf.pack(in_=dl_head, side="right", pady=(0, 6))
+        self._search_frame, self._search_wrapped = _sf, False
+        tk.Label(_sf, text="⌕", bg=SURFACE, fg=MUTED, font=F(1)).pack(side="left", padx=(8, 2))
+        self._search_var = tk.StringVar()
+        self._search = tk.Entry(_sf, textvariable=self._search_var, width=18, font=F(-1), bg=SURFACE, fg=FG,
+                                insertbackground=FG, relief="flat", highlightthickness=0, bd=0)
+        self._search.pack(side="left", ipady=5, padx=(0, 8))
+        _sph = tk.Label(_sf, text="제목·주소 검색", bg=SURFACE, fg="#70708a", font=F(-1), cursor="xterm")
+        def _sync_sph(*_):
+            if self._search_var.get() or self.focus_get() is self._search:
+                _sph.place_forget()
+            else:
+                _sph.place(in_=self._search, x=1, rely=0.5, anchor="w")
+        _sph.bind("<Button-1>", lambda e: (self._search.focus_set(), "break")[1])
+        self._search.bind("<FocusIn>", _sync_sph, add="+"); self._search.bind("<FocusOut>", _sync_sph, add="+")
+        self._search.bind("<Escape>", lambda e: (self._search_var.set(""), self.url.focus_set(), "break")[2])
+        self.after_idle(_sync_sph)
+        self._search_var.trace_add("write", lambda *_: (_sync_sph(), self._render_cards(force=True)))
+        panel = tk.Frame(root, bg=CARD); panel.pack(fill="x", padx=16)
+        self._panel = panel
+        _raise(_sf)
+        self._search_row = tk.Frame(panel, bg=CARD)
+        acts = tk.Frame(panel, bg=CARD); acts.pack(fill="x", padx=12, pady=(12, 4))
+        self._srow = acts
+        self._srowb = tk.Frame(panel, bg=CARD)
+        _sb = lambda text, cmd: self._btn(panel, text, cmd, small=True)  # 판 기준: 둘째 줄로 옮길 수 있게
+        self.resume_btn = _sb("대기열 멈춤", lambda: self._toggle_pause(self.resume_btn))
+        self.cancel_btn = _sb("현재 항목 취소", self.cancel_current)
+        self.cancel_btn.config(state="disabled")
+        self._b_queue = _sb("순서 편집", self._queue_window)
+        self._b_clear = _sb("대기열 비우기", self.clear_queue)
+        self._b_open_dir = _sb("폴더 열기", lambda: self.open_folder())
+        self._b_clear_done = _sb("완료 목록 지우기", self._clear_done_list)
+        self._b_del_done = _sb("완료 파일 삭제", self._delete_done_files)
+        self._b_retry_all = _sb("실패 모두 다시 받기", lambda: (self._retry_failed(lambda: None), self._render_cards(force=True)))
+        self._b_clear_failed = _sb("실패 목록 지우기", self._clear_failed_list)
+        self._b_faillog = _sb("실패 기록 폴더", self._open_failure_dir)
+        self._b_del_done.config(fg="#ffb0b0")
+        self._acts_hint = tk.Label(panel, text="", bg=CARD, fg=MUTED, font=F(-1))
+        self._tab_actions = {
+            "all": ([self.resume_btn, self.cancel_btn], [self._b_clear_done]),
+            "active": ([self.cancel_btn, self.resume_btn], []),
+            "queued": ([self.resume_btn, self._b_queue], [self._b_clear]),
+            "done": ([self._b_open_dir], [self._b_del_done, self._b_clear_done]),
+            "failed": ([self._b_retry_all, self._b_faillog], [self._b_clear_failed]),
+        }
         self._srow_wrapped = False
-        self._list = tk.Frame(root, bg=BG)
-        self._list.pack(fill="x", padx=16, pady=(10, 0))
+        self._srow_move, self._srow_stay = [], []
+        self._list = tk.Frame(panel, bg=CARD)
+        self._list.pack(fill="x", padx=12, pady=(4, 12))
         self._cards = {}  # key -> {"frame", "sig", ...}
         self._card_order = ()
         self._recent = []  # 끝난 항목 기록(완료/실패/취소), 최근 200개
@@ -526,16 +588,15 @@ class App(tk.Tk):
         self._active_meta = {}
         self._current_job_id = None
         self._active_pct, self._active_text = 0.0, ""
-        self._card_empty = tk.Label(self._list, text="", bg=BG, fg=MUTED, font=(FONT, self.fs + 1),
-                                    justify="center")
-        self._card_more = tk.Label(self._list, text="", bg=BG, fg=MUTED, font=(FONT, self.fs), anchor="w")
+        self._card_empty = tk.Label(self._list, text="", bg=CARD, fg=MUTED, font=F(1), justify="center")
+        self._card_more = tk.Label(self._list, text="", bg=CARD, fg=MUTED, font=F(), anchor="w")
 
         # ---------- 자세한 기록(접힘) ----------
         logrow = tk.Frame(root, bg=BG); logrow.pack(fill="x", padx=16, pady=(14, 2))
         self._log_shown = False
         self._log_toggle = tk.Button(logrow, text="▸ 실행 로그 자세히 보기", relief="flat", bd=0, bg=BG, fg=MUTED,
                                      activebackground=BG, activeforeground=FG, cursor="hand2",
-                                     font=(FONT, self.fs), highlightthickness=2, highlightcolor="#9d8cff",
+                                     font=F(-1), highlightthickness=2, highlightcolor="#9d8cff",
                                      highlightbackground=BG, command=self._toggle_log)
         self._log_toggle.bind("<Return>", lambda e: (self._log_toggle.invoke(), "break")[1])
         self._log_toggle.pack(side="left")
@@ -546,25 +607,27 @@ class App(tk.Tk):
 
         Tooltip(self.url, "영상 주소(URL)나 영상이 있는 사이트 주소를 붙여넣는 칸입니다. 여러 개를 공백으로 나눠 넣어도 됩니다.",
                 suppress_initial_focus="always")  # 칸 안 안내문이 같은 내용을 늘 보여 준다
-        Tooltip(self.quality, lambda: "소리만이 켜져 있어 화질은 쓰지 않습니다. 소리만을 끄면 고를 수 있습니다."
-                if self.audio.get() else "받을 화질입니다. 높을수록 파일이 큽니다.")
-        Tooltip(self.cookies, lambda: "쿠키 파일을 쓰고 있어 브라우저 선택은 무시됩니다. [고급 설정]에서 쿠키 파일을 비우면 고를 수 있습니다."
+        Tooltip(self.quality, "받을 화질입니다. 높을수록 파일이 큽니다.")
+        Tooltip(self.cookies, lambda: "쿠키 파일을 쓰고 있어 브라우저 선택은 무시됩니다. [설정]에서 쿠키 파일을 비우면 고를 수 있습니다."
                 if str(self.settings.get("cookie_file") or "").strip()
-                else "브라우저 로그인 상태로 요청합니다. 브라우저에서만 재생되는 영상일 때 필요합니다.")
-        Tooltip(self.fmt, "저장할 파일 종류입니다. 보통 mp4면 됩니다.")
-        for w, t in ((cb_audio, "영상 없이 소리만 mp3/m4a로 저장합니다."),
-                     (cb_play, "재생목록 주소면 목록 전체를 받습니다. 끄면 영상 1개만 받습니다."),
-                     (cb_subs, "한국어/영어 자막이 있으면 같이 저장합니다."),
-                     (cb_open, "다 받은 뒤 저장 폴더를 엽니다. 받는 중에 켜도 이번 완료부터 적용됩니다."),
-                     (cb_large, "글자를 크게 합니다. 프로그램을 다시 실행하면 적용됩니다.")):
+                else "브라우저 로그인 상태로 요청합니다. 브라우저에서만 재생되는 영상일 때 필요합니다. 필요 없으면 '사용 안 함'이 더 빠릅니다.")
+        Tooltip(self.fmt, "저장할 영상 파일 종류입니다. 보통 MP4면 됩니다.")
+        Tooltip(self.mfmt, "음원 파일 종류입니다. 어디서나 재생되는 MP3가 무난하고, M4A·Opus는 원본을 다시 인코딩하지 않아 음질 손실이 없습니다.")
+        Tooltip(self.aq, lambda: "무손실 형식은 음질 설정을 쓰지 않습니다." if self.mfmt.get() in ("flac", "wav")
+                else "MP3 비트레이트입니다. '원본 그대로'는 M4A·Opus에서 다시 인코딩하지 않고, MP3에서는 최고 VBR로 만듭니다.")
+        for w, t in ((self._cb_play, "재생목록 주소면 목록 전체를 받습니다. 끄면 영상 1개만 받습니다."),
+                     (self._cb_play_m, "재생목록 주소면 목록 전체를 음원으로 받습니다."),
+                     (self._cb_subs, "한국어/영어 자막이 있으면 같이 저장합니다."),
+                     (self._cb_cover, "영상 썸네일을 음원 파일의 앨범 커버로 넣습니다 (WAV는 지원 안 됨)."),
+                     (self._cb_tags, "제목·가수(채널)·날짜를 음원 파일 정보(태그)에 넣습니다.")):
             w._fs = self.fs; Tooltip(w, t)
         self.folder_lbl._fs = self.fs
-        Tooltip(self.folder_lbl, lambda: f"저장 위치: {self.settings.get('out_dir', '')}")  # 잘린 경로 전체 보기
+        Tooltip(self.folder_lbl, lambda: f"저장 위치: {self._mode_folder()}\n누르면 열기·바꾸기를 고를 수 있습니다.")
         self.adv_lbl._fs = self.fs
-        Tooltip(self.adv_lbl, "고급 설정 요약입니다. [고급 설정] 버튼에서 바꿉니다.")
-        for w in (self.url, self.quality, self.cookies, self.fmt):
+        Tooltip(self.adv_lbl, "설정 요약입니다. 오른쪽 위 [설정]에서 바꿉니다.")
+        for w in (self.url, self.quality, self.cookies, self.fmt, self.mfmt, self.aq):
             w._fs = self.fs
-        for combo in (self.quality, self.cookies, self.fmt):
+        for combo in (self.quality, self.cookies, self.fmt, self.mfmt, self.aq):
             # 위젯 바인딩이 클래스 바인딩보다 먼저라 휠 값 변경을 실제로 막는다
             for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
                 combo.bind(seq, lambda e: "break")
@@ -573,39 +636,201 @@ class App(tk.Tk):
         for w, t in ((self._b_paste, "복사한 영상 주소를 붙여넣습니다."),
                      (self._dl_btn, lambda: "영상 정보를 확인하는 중입니다. 끝나면 다운로드를 누르세요."
                       if getattr(self, "_preview_busy", False)
-                      else "입력한 영상을 대기열에 넣어 받기 시작합니다. 사이트 주소면 그 페이지의 영상을 찾아 받습니다."),
-                     (b_open, "저장 폴더를 엽니다."), (b_change, "저장 폴더를 바꿉니다."),
+                      else ("음원만 뽑아 음악 폴더에 받습니다." if self._mode() == "music"
+                            else "입력한 영상을 대기열에 넣어 받기 시작합니다. 사이트 주소면 그 페이지의 영상을 찾아 받습니다.")),
                      (b_find, "사이트·게시글·채널·재생목록 주소에서 받을 수 있는 영상을 모두 찾아 골라 받습니다."),
                      (b_prev, "받기 전에 제목·길이·용량·썸네일을 확인합니다."),
-                     (b_adv, "속도 제한·프록시·쿠키 파일 등을 바꿉니다."),
+                     (b_adv, "속도·프록시·쿠키 파일·파일 이름 등 설정을 바꿉니다."),
                      (b_hist, "이전 다운로드 기록을 검색합니다."),
                      (b_help, "사용법과 단축키를 봅니다 (F1)."),
-                     (self.resume_btn, lambda: "멈춘 대기열을 다시 시작합니다." if self.jobs.is_paused() and self.pending
-                      else "대기열이 멈춰 있을 때만 쓸 수 있습니다."),
-                     (b_queue, "대기열을 보고 순서를 바꿉니다."),
-                     (b_clear, "대기 중인 항목을 비웁니다. 받는 중인 영상은 취소 버튼으로 멈춥니다."),
+                     (self.resume_btn, lambda: "멈춘 대기열을 다시 시작합니다." if self.jobs.is_paused()
+                      else "지금 받는 영상이 끝나면 다음 항목으로 넘어가지 않고 멈춥니다."),
+                     (self._b_queue, "기다리는 영상을 한 창에서 보고 순서를 바꿉니다."),
+                     (self._b_clear, "기다리는 영상을 모두 뺍니다. 받는 중인 영상은 [현재 항목 취소]로 멈춥니다."),
+                     (self._b_clear_done, "완료한 항목을 목록에서만 지웁니다. 받은 파일은 그대로 있습니다."),
+                     (self._b_del_done, "완료한 영상 파일을 휴지통으로 보내고 목록에서도 지웁니다. 휴지통에서 되살릴 수 있습니다."),
+                     (self._b_retry_all, "실패한 영상을 모두 대기열에 다시 넣습니다."),
+                     (self._b_clear_failed, "실패한 항목을 목록에서 지웁니다."),
+                     (self._b_faillog, "실패할 때마다 만들어진 원인 기록 파일 폴더를 엽니다."),
                      (self.cancel_btn, lambda: "영상 정보를 확인하는 중이라 취소는 정보 확인 취소 버튼으로 합니다."
                       if getattr(self, "_preview_busy", False)
                       else "받는 중인 영상을 취소합니다." if str(self.cancel_btn.cget("state")) != "disabled"
                       else "지금은 취소할 영상이 없습니다.")):
             w._fs = self.fs; Tooltip(w, t)
         self._attach_context_menus()
-        self._main_tab_seg = {
-            "header": [b_hist, b_adv, b_help],
-            "base": [self.url, self._b_paste, self._dl_btn, self.quality, self.cookies],
-            "fmt": self.fmt, "audio": cb_audio,
-            "checks": [cb_play, cb_subs, cb_open, cb_large],
-            "row2": [b_find, b_prev],
-            "tabs": [self._tab_btns[k] for k in ("all", "active", "done", "failed")],
-            "srow_move": [self.resume_btn, b_queue],
-            "srow_stay": [b_clear, self.cancel_btn],
-            "log_toggle": self._log_toggle,
-            "logbox": self.logbox,
-            "footer": [self.folder_lbl, b_open, b_change],
-        }
+        self._entry_menu_for(self._search)
+        self._set_mode(self.settings.get("mode", "video"), save=False)
+        self._show_tab_actions()
         self._apply_main_tab_order()
         self._style_tabs()
         self.after(300, self._cards_tick)
+
+    # ---------- 모드(영상/음악) ----------
+    def _mode(self):
+        seg = getattr(self, "mode_seg", None)
+        return seg.get() if seg is not None else self.settings.get("mode", "video")
+
+    def _mode_folder(self):
+        from core import music_out_dir
+        return music_out_dir(self.settings) if self._mode() == "music" else str(self.settings["out_dir"])
+
+    def _set_mode(self, mode, save=True):
+        mode = "music" if mode == "music" else "video"
+        if getattr(self, "_preview_busy", False) and save:
+            self.mode_seg.select(self.settings.get("mode", "video"))
+            self.status.config(text="영상 정보를 확인하는 중입니다. 끝나면 바꾸세요."); return
+        self.mode_seg.select(mode)
+        self.settings["mode"] = mode
+        self.audio.set(mode == "music")
+        self._opt_items_now = self._opt_music_items if mode == "music" else self._opt_video_items
+        self._url_ph.config(text="음원을 뽑을 영상이나 사이트 주소를 붙여넣으세요 (여러 개 가능)" if mode == "music"
+                            else "여기에 영상이나 사이트 주소를 붙여넣으세요 (여러 개 가능)")
+        self._dl_btn.config(text="음원 받기" if mode == "music" else "다운로드")
+        self._sync_folder_chip()
+        self._flow_options(force=True)
+        self._mark_preview_stale()
+        if save:
+            self._save_soon()
+        self._apply_main_tab_order()
+
+    def _flow_options(self, force=False):
+        """옵션 묶음을 창 너비에 맞춰 줄바꿈해서 놓는다(흐름 배치)."""
+        items = getattr(self, "_opt_items_now", None)
+        wrap = getattr(self, "_optwrap", None)
+        if not items or wrap is None:
+            return
+        avail = wrap.winfo_width()
+        if avail <= 1:
+            avail = 700
+        key = (avail // 8, tuple(id(i) for i in items))
+        if not force and key == getattr(self, "_flow_key", None):
+            return
+        self._flow_key = key
+        parent = wrap
+        for w in set(self._opt_video_items + self._opt_music_items):
+            w.grid_forget()
+        x, r, c = 0, 0, 0
+        for w in items:
+            need = w.winfo_reqwidth() + 14
+            if x and x + need > avail:
+                r, c, x = r + 1, 0, 0
+            w.grid(in_=parent, row=r, column=c, sticky="w", padx=(0, 14), pady=(0, 8))
+            c += 1
+            x += need
+
+    def _sync_folder_chip(self):
+        lbl = getattr(self, "folder_lbl", None)
+        if lbl is not None:
+            lbl.config(text=self._folder_text())
+
+    def _folder_menu(self):
+        m = tk.Menu(self, tearoff=0, font=self._f())
+        m.add_command(label="폴더 열기", command=lambda: self.open_folder())
+        m.add_command(label="다른 폴더로 바꾸기…", command=self.change_folder)
+        m.add_separator()
+        m.add_command(label="기본 위치로 되돌리기", command=self._reset_folder)
+        try:
+            w = self.folder_lbl
+            m.tk_popup(w.winfo_rootx(), w.winfo_rooty() + w.winfo_height() + 2)
+        finally:
+            m.grab_release()
+
+    def _reset_folder(self):
+        from core import DEFAULT_OUT
+        key = "music_dir" if self._mode() == "music" else "out_dir"
+        self.settings[key] = "" if key == "music_dir" else str(DEFAULT_OUT)
+        if save_settings(self.settings, base=self._settings_base):
+            self._settings_base = dict(self.settings)
+        self._sync_folder_chip()
+        self.status.config(text=f"저장 위치를 기본 폴더로 되돌렸습니다: {self._mode_folder()}")
+
+    # ---------- 목록 탭별 묶음 동작 ----------
+    def _show_tab_actions(self):
+        acts = getattr(self, "_srow", None)
+        if acts is None:
+            return
+        for w in acts.pack_slaves() + self._srowb.pack_slaves():
+            w.pack_forget()
+        self._srowb.pack_forget(); self._srow_wrapped = False
+        left, right = self._tab_actions.get(getattr(self, "_card_tab", "all"), ([], []))
+        for b in left:
+            b.pack(in_=acts, side="left", padx=(0, 6)); _raise(b)
+        for b in reversed(right):
+            b.pack(in_=acts, side="right", padx=(6, 0)); _raise(b)
+        self._acts_hint.pack(in_=acts, side="left", padx=(6, 0)); _raise(self._acts_hint)
+        self.after_idle(self._layout_options)
+        self._sync_tab_actions()
+        self._apply_main_tab_order()
+
+    def _sync_tab_actions(self):
+        """묶음 버튼 사용 가능 여부를 목록 상태에서 파생."""
+        done = [r for r in self._recent if r.get("state") in ("ok", "partial")]
+        failed = [r for r in self._recent if r.get("state") == "failed"]
+        has_files = any(os.path.isfile(f) for r in done for f in (r.get("files") or []) if not f.endswith(".txt"))
+        self._b_clear_done.config(state="normal" if done else "disabled")
+        self._b_del_done.config(state="normal" if has_files else "disabled")
+        self._b_retry_all.config(state="normal" if self._failed else "disabled")
+        self._b_clear_failed.config(state="normal" if (failed or self._failed) else "disabled")
+        self._b_clear.config(state="normal" if len(self.jobs) else "disabled")
+        self._b_queue.config(state="normal" if len(self.jobs) else "disabled")
+        tab = getattr(self, "_card_tab", "all")
+        hint = ""
+        if tab == "queued" and len(self.jobs) > 1:
+            hint = "카드의 ↑ ↓로 순서를 바꿀 수 있습니다"
+        elif tab == "done" and done:
+            hint = "두 번 누르면 재생"
+        self._acts_hint.config(text=hint)
+
+    def _clear_done_list(self):
+        n = sum(1 for r in self._recent if r.get("state") in ("ok", "partial", "cancelled"))
+        if not n:
+            self.status.config(text="지울 완료 항목이 없습니다."); return
+        self._recent = [r for r in self._recent if r.get("state") not in ("ok", "partial", "cancelled")]
+        self.status.config(text=f"완료 항목 {n}개를 목록에서 지웠습니다. (받은 파일은 그대로 있습니다)")
+        self._render_cards(force=True)
+
+    def _delete_done_files(self):
+        from core import move_to_trash
+        recs = [r for r in self._recent if r.get("state") in ("ok", "partial")]
+        files = [f for r in recs for f in (r.get("files") or []) if os.path.isfile(f) and not f.endswith(".txt")]
+        if not files:
+            self.status.config(text="지울 완료 파일이 없습니다."); return
+        total = 0
+        for f in files:
+            with contextlib.suppress(OSError):
+                total += os.path.getsize(f)
+        names = "\n".join("· " + os.path.basename(f) for f in files[:8]) + (f"\n… 외 {len(files) - 8}개" if len(files) > 8 else "")
+        if not messagebox.askyesno("완료 파일 삭제",
+                                   f"완료한 파일 {len(files)}개({human_size(total)})를 휴지통으로 보낼까요?\n"
+                                   f"목록에서도 지웁니다. 휴지통에서 되살릴 수 있습니다.\n\n{names}",
+                                   default="no", parent=self):
+            return
+        moved, failed = move_to_trash(files)
+        gone = {f for f in files if f not in failed}
+        self._recent = [r for r in self._recent if not (r.get("state") in ("ok", "partial")
+                                                         and any(f in gone for f in (r.get("files") or [])))]
+        msg = f"{moved}개 파일을 휴지통으로 보냈습니다."
+        if failed:
+            msg += f" {len(failed)}개는 사용 중이거나 권한이 없어 지우지 못했습니다."
+        self.status.config(text=msg); self.write(msg)
+        self._render_cards(force=True)
+
+    def _clear_failed_list(self):
+        n = sum(1 for r in self._recent if r.get("state") == "failed")
+        n_retry = len(self._failed)
+        if not (n or n_retry):
+            self.status.config(text="지울 실패 항목이 없습니다."); return
+        self._recent = [r for r in self._recent if r.get("state") != "failed"]
+        if self._failed:
+            self._failed = []
+            self._persist_queue()
+        self.status.config(text=f"실패 항목 {max(n, n_retry)}개를 목록에서 지웠습니다.")
+        self._render_cards(force=True)
+
+    def _card_move(self, jid, delta):
+        if self.jobs.move(jid, delta):
+            self._persist_queue(debounce=True)
+            self._render_cards(force=True)
 
     def _attach_context_menus(self):
         def menu_for(widget, items):
@@ -681,104 +906,68 @@ class App(tk.Tk):
         self._entry_menu_for = entry_menu
 
     def _layout_options(self, _e=None):
-        """최소 창 너비에서 옵션 행 끝 '소리만'이 잘리면 둘째 줄 맨 앞으로 접는다.
-        넓어지면 원래 자리로 복귀 (히스테리시스로 경계에서 떨지 않게)."""
+        """창 너비에 맞춰 옵션을 흘려 놓고, 좁으면 목록 묶음 버튼(오른쪽 묶음)과 검색 칸을 다음 줄로 접는다.
+        넓어지면 원래 자리로 (히스테리시스로 경계에서 떨지 않게)."""
         try:
-            opt, opt2, cb = self._opt_row, self._opt2_row, self._cb_audio
-            _before = (self._audio_wrapped, getattr(self, "_opt2_wrapped", False))
-            _focus = self.focus_get()
-            avail = opt.winfo_width()
+            self._flow_options()
+            avail = self._optwrap.winfo_width()
             if avail <= 1:
                 return
-            # 접힌 항목 전부 합산: 소리만만 더하면 파일 종류 접힘을 무시해
-            # 접기/펴기가 진동하며 UI가 멈춘다 (67회차 B 치명)
-            need = opt.winfo_reqwidth() + (cb.winfo_reqwidth() if self._audio_wrapped else 0) \
-                + ((self._lbl_fmt.winfo_reqwidth() + self.fmt.winfo_reqwidth() + 16)
-                   if getattr(self, "_fmt_wrapped", False) else 0)
-            if not self._audio_wrapped and need > avail:
-                cb.pack_forget()
-                _slaves = opt2.pack_slaves()
-                first = _slaves[0] if _slaves else None
-                cb.pack(in_=opt2, side="left", padx=(0, 6), before=first) if first else cb.pack(in_=opt2, side="left")
-                self._audio_wrapped = True
-            elif self._audio_wrapped and need + 40 <= avail:
-                cb.pack_forget(); cb.pack(in_=opt, side="left")
-                self._audio_wrapped = False
-            # 둘째 줄도 넘치면 뒤쪽 체크박스 2개를 셋째 줄로 접는다 (큰 글씨 최소 창)
-            opt3 = self._opt3_row
-            need2 = opt2.winfo_reqwidth() + (sum(c.winfo_reqwidth() + 12 for c in self._opt2_checks[2:])
-                                             if self._opt2_wrapped else 0)
-            if not self._opt2_wrapped and need2 > avail:
-                opt3.pack(fill="x", padx=16, pady=(6, 0), after=opt2)
-                for c in self._opt2_checks[2:]:
-                    c.pack_forget(); c.pack(in_=opt3, side="left", padx=(0, 6))
-                self._opt2_wrapped = True
-            elif self._opt2_wrapped and need2 + 40 <= avail:
-                for c in self._opt2_checks[2:]:
-                    c.pack_forget(); c.pack(in_=opt2, side="left", padx=6)
-                opt3.pack_forget()
-                self._opt2_wrapped = False
-            # 버튼 행 접기: 행 너비보다 버튼 합이 크면 묶음을 다음 줄로 (63회차)
-            def _fold(row, extra, move, stay, wrapped, after, tab_stay_first=False):
-                if row is None or not move:
-                    return wrapped
-                w_avail = row.winfo_width()
-                if w_avail <= 1:
-                    return wrapped
-                need_all = sum(b.winfo_reqwidth() + 6 for b in move + stay)
-                if not wrapped and need_all > w_avail:
-                    extra.pack(fill="x", padx=16, pady=(4, 0), after=after)
-                    for b in move:
-                        b.pack_forget(); b.pack(in_=extra, side="left", padx=(0, 6))
-                    for b in move:
-                        b.tkraise()
-                    return True
-                if wrapped and need_all + 40 <= w_avail:
-                    for b in reversed(move):
-                        b.pack_forget(); b.pack(in_=row, side="right", padx=(0, 6))
-                    extra.pack_forget()
-                    for b in (stay + move if tab_stay_first else move + stay):
-                        b.tkraise()
-                    return False
-                return wrapped
-            _r2_before = getattr(self, "_row2_wrapped", False)
-            self._row2_wrapped = _fold(getattr(self, "_row2", None), getattr(self, "_row2b", None),
-                                       getattr(self, "_row2_right", []), getattr(self, "_row2_left", []),
-                                       _r2_before, getattr(self, "_row2", None), tab_stay_first=True)
-            _sr_before = getattr(self, "_srow_wrapped", False)
-            self._srow_wrapped = _fold(getattr(self, "_srow", None), getattr(self, "_srowb", None),
-                                       getattr(self, "_srow_move", []), getattr(self, "_srow_stay", []),
-                                       _sr_before, getattr(self, "_srow", None))
-            if (_r2_before, _sr_before) != (self._row2_wrapped, self._srow_wrapped):
-                self.after_idle(self._layout_options)
-                if _focus is not None and _focus.winfo_exists() and self.focus_get() is None:
-                    _focus.focus_set()
-            # 긴 경로/상태 문구 줄바꿈 폭도 창 너비에 맞춘다 (고정 520은 최소 창에서 넘침)
-            # 고배율에서 파일 종류 콤보가 압착되면 옵션 둘째 줄 맨 앞으로 접는다
-            _fmt_need = opt.winfo_reqwidth() + (cb.winfo_reqwidth() if self._audio_wrapped else 0) \
-                + ((self._lbl_fmt.winfo_reqwidth() + self.fmt.winfo_reqwidth() + 16)
-                   if getattr(self, "_fmt_wrapped", False) else 0)
-            if not getattr(self, "_fmt_wrapped", False) and _fmt_need > avail and self._audio_wrapped:
-                self._lbl_fmt.pack_forget(); self.fmt.pack_forget()
-                _sl = opt2.pack_slaves(); _first = _sl[0] if _sl else None
-                if _first:
-                    self._lbl_fmt.pack(in_=opt2, side="left", padx=(0, 4), before=_first)
-                    self.fmt.pack(in_=opt2, side="left", padx=(0, 12), before=_first)
-                else:
-                    self._lbl_fmt.pack(in_=opt2, side="left"); self.fmt.pack(in_=opt2, side="left", padx=(4, 12))
-                self._fmt_wrapped = True
-                self.after_idle(self._layout_options)
-            elif getattr(self, "_fmt_wrapped", False) and _fmt_need + 40 <= avail:
-                self._lbl_fmt.pack_forget(); self.fmt.pack_forget()
-                self._lbl_fmt.pack(in_=opt, side="left", padx=(4, 0))
-                self.fmt.pack(in_=opt, side="left", padx=(4, 12))
-                self._fmt_wrapped = False
-                self.after_idle(self._layout_options)
+            _focus = self.focus_get()
+            _before = (self._srow_wrapped, getattr(self, "_search_wrapped", False))
+            # 목록 탭 막대: 좁으면 탭 여백을 줄인다
+            tb, head = self._tabbar, self._tabbar.master
+            hw = head.winfo_width()
+            if hw > 1:
+                pad = tb._st["padx"]
+                if pad > 10 and tb.winfo_reqwidth() + 8 > hw:
+                    tb._st["padx"] = 10; tb._draw()
+                elif pad < 16 and tb.winfo_reqwidth() + 6 * len(tb.keys()) * 2 + 60 < hw:
+                    tb._st["padx"] = 16; tb._draw()
+            # 검색 칸: 탭 옆에 자리가 없으면 판 안 첫 줄로
+            sf, wrapped_s = self._search_frame, getattr(self, "_search_wrapped", False)
+            if hw > 1:
+                need = tb.winfo_reqwidth() + sf.winfo_reqwidth() + 16
+                if not wrapped_s and need > hw:
+                    sf.pack_forget()
+                    self._search_row.pack(fill="x", padx=12, pady=(12, 0), before=self._srow)
+                    sf.pack(in_=self._search_row, side="right"); _raise(sf)
+                    self._search_wrapped = True
+                elif wrapped_s and need + 40 <= hw:
+                    sf.pack_forget(); self._search_row.pack_forget()
+                    sf.pack(in_=head, side="right", pady=(0, 6)); _raise(sf)
+                    self._search_wrapped = False
+            # 묶음 버튼 줄
+            acts, actsb = self._srow, self._srowb
+            left, right = self._tab_actions.get(self._card_tab, ([], []))
+            w_av = acts.winfo_width()
+            if w_av > 1 and right:
+                need = sum(b.winfo_reqwidth() + 6 for b in left + right) + self._acts_hint.winfo_reqwidth() + 12
+                if not self._srow_wrapped and need > w_av:
+                    actsb.pack(fill="x", padx=12, pady=(0, 4), after=acts)
+                    for b in right:
+                        b.pack_forget(); b.pack(in_=actsb, side="left", padx=(0, 6)); _raise(b)
+                    self._srow_wrapped = True
+                elif self._srow_wrapped and need + 40 <= w_av:
+                    for b in reversed(right):
+                        b.pack_forget(); b.pack(in_=acts, side="right", padx=(6, 0)); _raise(b)
+                    actsb.pack_forget()
+                    self._srow_wrapped = False
+            # 긴 상태 문구 줄바꿈 폭도 창 너비에 맞춘다 (고정 520은 최소 창에서 넘침)
             wrap = max(240, avail - 4)
-            for lbl in (getattr(self, "folder_lbl", None), getattr(self, "adv_lbl", None),
-                        getattr(self, "status", None), getattr(self, "_subtitle", None)):
+            for lbl in (getattr(self, "adv_lbl", None), getattr(self, "_subtitle", None)):
                 if lbl is not None and int(lbl.cget("wraplength") or 0) != wrap:
                     lbl.config(wraplength=wrap)
+            _st = getattr(self, "status", None)
+            if _st is not None:
+                _sw = max(200, self._footer.winfo_width() - self._footer_stats.winfo_reqwidth() - 60)
+                if int(_st.cget("wraplength") or 0) != _sw:
+                    _st.config(wraplength=_sw)
+            adv = getattr(self, "adv_lbl", None)
+            if adv is not None:
+                _aw = max(160, avail - sum(b.winfo_reqwidth() + 8 for b in self._row2_left) - 20)
+                if int(adv.cget("wraplength") or 0) != _aw:
+                    adv.config(wraplength=_aw)
             _hdr, _hdr_r = getattr(self, "_header", None), getattr(self, "_header_right", None)
             if _hdr is not None and _hdr_r is not None and _hdr.winfo_width() > 1:
                 _sw = max(200, _hdr.winfo_width() - _hdr_r.winfo_reqwidth() - 60)
@@ -789,13 +978,27 @@ class App(tk.Tk):
                 _cw = max(140, avail - 340)
                 if int(_cap.cget("wraplength") or 0) != _cw:
                     _cap.config(wraplength=_cw)
-            self._apply_main_tab_order()
-            if _before != (self._audio_wrapped, self._opt2_wrapped):
-                _hist = getattr(self, "_layout_hist", [])
-                _state = (avail, self._audio_wrapped, self._opt2_wrapped, getattr(self, "_fmt_wrapped", False))
-                _hist = (_hist + [_state])[-6:]; self._layout_hist = _hist
-                if _hist.count(_state) < 3:  # 진동 감지 시 재예약 중단 (동결 방지)
-                    self.after_idle(self._layout_options)  # 접은 뒤 reqwidth가 갱신되면 다시 판정
+            lw = self._list.winfo_width()
+            if lw > 1:
+                compact = lw < 600
+                if compact != getattr(self, "_card_compact", False):
+                    self._card_compact = compact
+                    for c in list(self._cards.values()):
+                        with contextlib.suppress(Exception):
+                            c["frame"].destroy()
+                    self._cards = {}
+                    self._render_cards(force=True)
+                elif abs(lw - getattr(self, "_cards_fit_w", lw)) > 24:
+                    for c in self._cards.values():
+                        if c.get("acts") is not None:
+                            self._fit_card_text(c["frame"], c["acts"], c["title"], c["sub"], c["meta"])
+                self._cards_fit_w = lw
+            if _before != (self._srow_wrapped, getattr(self, "_search_wrapped", False)):
+                self._apply_main_tab_order()
+                _hist = (getattr(self, "_layout_hist", []) + [(avail, self._srow_wrapped)])[-6:]
+                self._layout_hist = _hist
+                if _hist.count(_hist[-1]) < 3:  # 진동 감지 시 재예약 중단 (동결 방지)
+                    self.after_idle(self._layout_options)
                 if _focus is not None and _focus.winfo_exists() and self.focus_get() is None:
                     _focus.focus_set()  # 접히며 잃은 키보드 포커스 복원
         except Exception:
@@ -870,7 +1073,7 @@ class App(tk.Tk):
         source = str(self.settings.get("update_manifest_url") or "").strip() or _default_manifest_url()
         if not source:
             messagebox.showinfo("앱 업데이트",
-                "업데이트 주소가 설정돼 있지 않습니다.\n고급 설정에서 https 매니페스트 주소를 넣어 주세요.")
+                "업데이트 주소가 설정돼 있지 않습니다.\n[설정]에서 https 매니페스트 주소를 넣어 주세요.")
             return
         if getattr(self, "_update_busy", False):
             return
@@ -1200,13 +1403,15 @@ class App(tk.Tk):
         s = self.settings
         self.quality.set(s.get("quality", "최고화질"))
         self.cookies.set(self._cookie_labels.get(s.get("cookies", "chrome"), "Chrome"))
-        self.fmt.set(s.get("format", "mp4"))
-        self.audio.set(bool(s.get("audio_only")) or s.get("format") in ("mp3", "m4a"))
+        self.fmt.set(s.get("format") if s.get("format") in VIDEO_FORMATS else "mp4")
+        self.mfmt.set(s.get("music_format", "mp3")); self.aq.set(s.get("audio_quality", "320"))
+        self.music_cover.set(s.get("music_cover", True)); self.music_tags.set(s.get("music_tags", True))
         self.playlist.set(s.get("playlist", False))
         self.subs.set(s.get("subtitles", False))
         self.open_done.set(s.get("open_when_done", False))
         self.large_font.set(s.get("large_font", False))
-        self.folder_lbl.config(text=self._folder_text())
+        self._set_mode(s.get("mode", "video"), save=False)
+        self._sync_folder_chip()
         with contextlib.suppress(Exception):  # 복원/초기화 창 크기/위치도 즉시 적용 (65회차 B, 66회차)
             _w, _h = int(s.get("window_width") or 0), int(s.get("window_height") or 0)
             if _w >= 320 and _h >= 320:
@@ -1256,8 +1461,8 @@ class App(tk.Tk):
             f"현재 설정: 로그인 정보는 {_cookie_label}, 창 항상 위는 "
             f"{'켜짐' if self.settings.get('topmost', True) else '꺼짐'}, 복사한 URL 자동 가져오기는 "
             f"{'켜짐' if self.settings.get('clipboard_watch', True) else '꺼짐'}입니다. "
-            "로그인 정보는 메인 화면에서, 항상 위·자동 가져오기는 [고급 설정]에서 바꿀 수 있습니다. "
-            "최고화질 합치기와 소리만(mp3) 변환에는 ffmpeg가 필요합니다.")
+            "로그인 정보는 메인 화면에서, 항상 위·자동 가져오기는 오른쪽 위 [설정]에서 바꿀 수 있습니다.\n\n"
+            "음원만 받으려면 위쪽 [♪ 음악] 탭을 누르세요. 저장 위치는 주소 칸 오른쪽 위에서 바꿉니다.")
         try:
             d = Path.home() / ".video-downloader"; d.mkdir(parents=True, exist_ok=True)
             (d / ".welcomed").touch()
@@ -1278,28 +1483,30 @@ class App(tk.Tk):
             "· 사이트에서 영상 찾기: 블로그 글·게시판·채널·재생목록 같은 페이지 주소를 넣고 누르면 그 안의 영상을 모두 찾아 목록으로 보여 줍니다. 받을 영상만 골라 [선택한 영상 받기]를 누르세요. 로그인해야 보이는 영상은 [로그인 정보]에서 브라우저를 고르세요. DRM 보호 영상은 받을 수 없습니다.\n"
             "· 주소를 숨긴 사이트: 스크립트·base64로 숨긴 주소와 iframe 플레이어도 찾습니다. 그래도 못 찾으면 화면 없는 브라우저(PC의 Edge/Chrome)로 페이지를 열어 실제로 재생되는 영상 주소를 잡아냅니다(최대 30초, [브라우저로 깊게 찾기] 버튼으로 직접 실행도 가능). 찾은 영상은 브라우저가 실제로 보낸 헤더·쿠키(토큰, Referer, Origin)를 그대로 다시 보내 받아 핫링크·토큰 검사를 통과하고, 파일 이름은 페이지 제목으로 저장합니다. 진짜 마우스 클릭으로 재생시키고, 다른 사이트에서 불러온 플레이어(iframe)와 API로 숨긴 재생목록도 찾습니다.\n"
             "· 브라우저 창으로 찾기: 사람 확인(캡차)·로그인·광고가 막는 사이트용입니다. 찾기 창이나 실패한 카드의 [브라우저 창으로 찾기]를 누르면 보이는 브라우저 창이 열립니다. 창에서 직접 통과하고 영상을 재생하면 찾은 영상이 바로 목록에 올라옵니다. 이 창의 로그인은 프로그램 전용이라 평소 브라우저와 섞이지 않고 다음에도 유지됩니다.\n"
-            "· 재생 녹화: 조각마다 서명을 바꾸거나 데이터를 자체 암호화해 주소로는 받을 수 없는 영상은, 화면 없는 브라우저로 최대 16배속 재생하며 플레이어가 받는 데이터를 그대로 저장합니다. 화질을 낮게 시작했다가 올리는 플레이어면 앞부분을 높은 화질로 다시 받게 해서 한 화질로 맞춥니다. ffmpeg가 필요하고, DRM 보호 영상은 받지 않습니다. [고급 설정]에서 끌 수 있습니다.\n"
+            "· 재생 녹화: 조각마다 서명을 바꾸거나 데이터를 자체 암호화해 주소로는 받을 수 없는 영상은, 화면 없는 브라우저로 최대 16배속 재생하며 플레이어가 받는 데이터를 그대로 저장합니다. 화질을 낮게 시작했다가 올리는 플레이어면 앞부분을 높은 화질로 다시 받게 해서 한 화질로 맞춥니다. ffmpeg가 필요하고, DRM 보호 영상은 받지 않습니다. [설정]에서 끌 수 있습니다.\n"
             "· 자동 정보 확인: 주소를 붙여넣으면 제목·썸네일·화질별 예상 용량이 바로 보입니다(받는 중이 아닐 때). 바로 [다운로드]를 눌러도 됩니다.\n"
-            "· 파일 이름: 기본은 '제목.mp4'입니다. [고급 설정]에서 '제목 (올린 날짜)'나 '제목 [영상 ID]'로 바꿀 수 있고, 같은 이름이 있으면 (2)를 붙여 덮어쓰지 않습니다. 완료 카드의 [재생]·[파일 위치]로 바로 열 수 있습니다.\n"
+            "· 파일 이름: 기본은 '제목.mp4'입니다. [설정]에서 '제목 (올린 날짜)'나 '제목 [영상 ID]'로 바꿀 수 있고, 같은 이름이 있으면 (2)를 붙여 덮어쓰지 않습니다. 완료 카드의 [재생]·[파일 위치]로 바로 열 수 있습니다.\n"
             "· yt-dlp 업데이트: 사이트가 바뀌어 안 받아지면 [도움말] > [yt-dlp 업데이트 확인]을 누르세요. 하루 한 번 자동으로도 확인하며, 받은 새 버전은 다음 실행부터 적용됩니다.\n"
-            "· 속도: 한 영상을 여러 연결로 나눠 동시에 받습니다(자동: 조각 영상 8개, 일반 파일 4개). [고급 설정]의 '동시 연결 수'에서 바꿀 수 있고, 사이트가 막으면 자동으로 1개로 다시 받습니다. 속도 제한을 켜면 1개로 받습니다.\n"
-            "· 다운로드 목록: 카드마다 상태(받는 중·대기·완료·실패)와 진행률이 보이고, 받는 중=취소, 대기=맨 앞으로·빼기, 완료=폴더 열기, 실패·취소=다시 받기 버튼이 있습니다. ✕는 목록에서만 지웁니다(받은 파일은 그대로). 위 탭으로 받는 중/완료/실패만 걸러 볼 수 있고, 카드 우클릭으로 주소를 복사할 수 있습니다. 받는 중인 영상의 썸네일은 카드 표시용으로 사이트에서 가져옵니다. 자세한 실행 로그는 목록 아래 [실행 로그 자세히 보기]를 누르세요.\n"
-            "· 기본값: 로그인 정보는 Chrome(메인 화면에서 변경), 창은 항상 위에 표시, 복사한 URL은 자동으로 가져옵니다 (뒤 둘은 [고급 설정]에서 끌 수 있습니다). 받는 중이거나 다른 창이 열려 있을 때 복사한 주소는 60초 안에 조건이 풀리고 주소 칸이 비면 뒤늦게 채워집니다. 60초가 지나면 자동으로 채워지지 않으니 [붙여넣기] 버튼을 누르세요 (같은 주소를 다시 복사해도 감지되지 않습니다).\n"
+            "· 속도: 한 영상을 여러 연결로 나눠 동시에 받습니다(자동: 조각 영상 8개, 일반 파일 4개). [설정]의 '동시 연결 수'에서 바꿀 수 있고, 사이트가 막으면 자동으로 1개로 다시 받습니다. 속도 제한을 켜면 1개로 받습니다.\n"
+            "· 다운로드 목록: 탭(전체·받는 중·대기·완료·실패)마다 그 탭에 맞는 버튼이 위에 나옵니다. 대기 탭=대기열 멈춤·순서 편집·비우기(카드의 ↑↓로 순서 변경), 완료 탭=폴더 열기·완료 목록 지우기·완료 파일 삭제(휴지통으로, 되살리기 가능), 실패 탭=실패 모두 다시 받기·실패 기록 폴더. ✕는 목록에서만 지웁니다(받은 파일은 그대로). 오른쪽 검색 칸으로 제목·주소를 거를 수 있고, 카드 우클릭으로 주소 복사·파일 삭제를 할 수 있습니다. 받는 중인 영상의 썸네일은 카드 표시용으로 사이트에서 가져옵니다. 자세한 실행 로그는 목록 아래 [실행 로그 자세히 보기]를 누르세요.\n"
+            "· 기본값: 로그인 정보는 Chrome(메인 화면에서 변경), 창은 항상 위에 표시, 복사한 URL은 자동으로 가져옵니다 (뒤 둘은 [설정]에서 끌 수 있습니다). 받는 중이거나 다른 창이 열려 있을 때 복사한 주소는 60초 안에 조건이 풀리고 주소 칸이 비면 뒤늦게 채워집니다. 60초가 지나면 자동으로 채워지지 않으니 [붙여넣기] 버튼을 누르세요 (같은 주소를 다시 복사해도 감지되지 않습니다).\n"
             "· 로그인 정보: 브라우저에 로그인된 상태로 요청합니다. 브라우저에서만 재생되는 영상일 때 사용하세요. "
             "쿠키 파일을 지정하면 그 파일이 우선합니다.\n"
-            "· 소리만: 영상 없이 소리만 저장합니다. 파일 종류에서 mp3/m4a를 고를 수 있습니다 (ffmpeg 필요).\n"
+            "· 음악 탭: 위쪽 [♪ 음악]을 누르면 영상에서 음원만 뽑아 음악 폴더(기본: 내 음악\\video-downloader)에 저장합니다. 형식은 MP3·M4A·Opus·FLAC·WAV, 음질은 320~128kbps 또는 원본 그대로를 고릅니다. 앨범 커버(썸네일)와 곡 정보(제목·가수·날짜)를 파일에 넣을 수 있습니다 (ffmpeg 필요).\n"
+            "· 저장 위치: 주소 칸 오른쪽 위 폴더 버튼을 누르면 폴더 열기·바꾸기·기본 위치로를 고릅니다. 영상과 음악은 저장 폴더를 따로 기억합니다.\n"
+            "· 자동 찾기: 주소로 바로 받지 못하면 [사이트에서 영상 찾기]와 같은 방법으로 페이지 속 영상을 자동으로 찾아 대표 영상을 받습니다. [설정]에서 끌 수 있습니다.\n"
             "· 재생목록: 목록 전체를 받습니다. 끄면 영상 1개만 받습니다. 이 설정은 다음 실행에도 기억됩니다.\n"
-            "· 자막: 한국어/영어 자막이 있으면 같이 저장합니다. 완료 후 폴더 열기를 켜면 다 받은 뒤 저장 폴더가 열립니다. 큰 글씨는 다시 실행하면 적용됩니다. [폴더 변경]으로 저장 위치를, [붙여넣기]로 복사한 주소를 넣을 수 있습니다.\n"
-            "· 화질/파일 종류: 고른 화질에 가까운 형식(세로 영상·높이 미상 포함)을 파일 종류(mp4 등)에 맞춰 받습니다. 최고화질 합치기와 소리만 변환에는 ffmpeg가 필요합니다.\n"
+            "· 자막: 한국어/영어 자막이 있으면 같이 저장합니다. [설정]에서 '다 받으면 저장 폴더 열기'와 큰 글씨(다시 실행하면 적용)를 켤 수 있습니다. [붙여넣기]로 복사한 주소를 넣을 수 있습니다.\n"
+            "· 화질/파일 종류: 고른 화질에 가까운 형식(세로 영상·높이 미상 포함)을 파일 종류(mp4 등)에 맞춰 받습니다. 최고화질 합치기와 음원 변환에는 ffmpeg가 필요합니다(처음 실행 때 한 번 자동으로 받습니다).\n"
             "· 영상 정보 확인: 받기 전에 제목·길이·용량과 썸네일 미리보기를 먼저 봅니다 (썸네일은 가져올 수 있을 때만 표시). '썸네일 같이 저장'을 꺼도 미리보기용 썸네일 이미지를 사이트에서 가져오는 요청은 나갑니다. 확인 중에는 화질·로그인·파일 종류 등 관련 옵션이 잠깁니다. 확인 중 버튼을 다시 누르거나 Esc를 누르면 결과를 버립니다 (요청 자체는 끝날 때까지 기다립니다).\n"
             "· 기록: 받은 영상을 검색·삭제하고, 더블클릭하면 주소가 다시 채워집니다. 토큰이 가려진 주소는 재사용할 수 없습니다.\n"
-            "· 대기열 보기: 기다리는 영상의 순서를 바꾸거나(맨 앞으로/위로/아래로) 개별 삭제할 수 있습니다. 같은 영상은 주소 형태가 달라도 대기·실행 중에는 중복으로 넣지 않습니다.\n"
+            "· 대기 탭의 [순서 편집]: 기다리는 영상의 순서를 바꾸거나(맨 앞으로/위로/아래로) 개별 삭제할 수 있습니다. 같은 영상은 주소 형태가 달라도 대기·실행 중에는 중복으로 넣지 않습니다.\n"
             "· 대기열 멈추기: 받는 중인 영상은 끝내고 다음 항목을 시작하지 않습니다. 실패한 것만 다시 넣을 수도 있습니다.\n"
             "· 요청 과다(429): 막힌 사이트의 다음 항목은 쉬었다 받고 다른 사이트는 바로 받습니다. 막힌 항목은 실패 목록에 남으니 잠시 뒤 다시 시도하세요. 연달아 다시 누르지 마세요.\n"
             "· 종료해도 대기열과 실패 목록은 저장돼 다음 실행 때 불러옵니다 (30일이 지나면 불러오지 않습니다. 자동으로 시작하지 않으니 [대기열 다시 시작]을 누르세요. 복원 항목은 저장 당시 설정으로 받습니다). 토큰이 든 주소는 보안상 저장되지 않습니다.\n"
-            "· 고급 설정: 속도 제한, 프록시(http), 쿠키 파일, 썸네일, 챕터, 재생목록 최대 개수, 항상 위에 표시, 복사한 URL 자동 가져오기, 앱 업데이트 주소를 바꿀 수 있습니다.\n"
-            "· 도움말 메뉴의 [사이트 검증 실행]은 주요 사이트 공개 영상으로 정보 추출이 되는지 이 PC에서 확인해 결과 파일을 남깁니다. [앱 업데이트 확인]은 고급 설정에 넣은 https 주소에서 새 버전을 확인합니다(yt-dlp 업데이트와 별개).\n\n"
-            "단축키: Enter(주소 칸)/Ctrl+Enter 다운로드 · F1 사용법(고급 설정에서도 가능) · Esc 취소(정보 확인 중에는 정보 확인 취소, 쉬는 중에는 대기 건너뛰기, 하위 창에서는 창 닫기) · Ctrl+O 폴더 열기 · Ctrl+L 주소 칸 · Ctrl+Q 종료(기록/대기열 등 하위 창에서도 가능, 고급 설정에서는 먼저 닫으세요) · 주소 칸 Ctrl+Z 되돌리기/Ctrl+Y 다시 실행/Ctrl+A 전체 선택 · 우클릭 또는 Shift+F10 메뉴 · 대기열 창 Delete 삭제 · 기록 목록에서 Enter 주소 채우기\n"
+            "· 설정: 속도 제한, 프록시(http), 쿠키 파일, 썸네일, 챕터, 재생목록 최대 개수, 항상 위에 표시, 복사한 URL 자동 가져오기, 앱 업데이트 주소를 바꿀 수 있습니다.\n"
+            "· 도움말 메뉴의 [사이트 검증 실행]은 주요 사이트 공개 영상으로 정보 추출이 되는지 이 PC에서 확인해 결과 파일을 남깁니다. [앱 업데이트 확인]은 설정에 넣은 https 주소에서 새 버전을 확인합니다(yt-dlp 업데이트와 별개).\n\n"
+            "단축키: Enter(주소 칸)/Ctrl+Enter 다운로드 · F1 사용법(설정 창에서도 가능) · Esc 취소(정보 확인 중에는 정보 확인 취소, 쉬는 중에는 대기 건너뛰기, 하위 창에서는 창 닫기) · Ctrl+O 폴더 열기 · Ctrl+L 주소 칸 · Ctrl+Q 종료(기록/대기열 등 하위 창에서도 가능, 설정 창에서는 먼저 닫으세요) · 주소 칸 Ctrl+Z 되돌리기/Ctrl+Y 다시 실행/Ctrl+A 전체 선택 · 우클릭 또는 Shift+F10 메뉴 · 대기열 창 Delete 삭제 · 기록 목록에서 Enter 주소 채우기\n"
             "· 정보 확인 뒤 화질·파일 종류 등 옵션을 바꾸면 캡션에 다시 확인하라는 표시가 붙습니다. 실패 목록은 최근 100개, 기록은 최근 200개만 보관됩니다.\n"
             "· 설정이 꼬이면 파일 메뉴에서 설정 초기화를 하세요. 백업한 설정은 파일 메뉴에서 복원할 수 있습니다. 로그는 도움말 메뉴에서 볼 수 있습니다.")
         win = tk.Toplevel(self); self._help_win = win; win.title("사용법"); win.configure(bg=BG)
@@ -1328,10 +1535,13 @@ class App(tk.Tk):
         box.focus_set()
 
     def _folder_text(self):
-        path = str(self.settings["out_dir"])
-        if len(path) > 64:
-            path = path[:28] + " … " + path[-32:]
-        return f"저장 위치: {path}"
+        """저장 위치 칩 글자: 폴더 이름 두 단계만 (전체 경로는 풍선 도움말)."""
+        path = self._mode_folder() if getattr(self, "mode_seg", None) is not None else str(self.settings["out_dir"])
+        parts = [p for p in re.split(r"[\\/]+", path) if p]
+        short = path if len(parts) <= 2 else "…" + os.sep + os.sep.join(parts[-2:])
+        if len(short) > 34:
+            short = "…" + short[-33:]
+        return f"{short}  ▾"
 
     def _auto_preview_soon(self):
         """주소 칸이 바뀌면 0.8초 뒤 자동 정보 확인 (붙여넣기·입력이 끝난 뒤 한 번)."""
@@ -1633,16 +1843,18 @@ class App(tk.Tk):
     def _set_card_tab(self, key):
         self._card_tab = key
         self._style_tabs()
+        self._show_tab_actions()
         self._render_cards(force=True)
 
     def _style_tabs(self, counts=None):
-        labels = {"all": "전체", "active": "받는 중", "done": "완료", "failed": "실패"}
-        for key, b in getattr(self, "_tab_btns", {}).items():
-            on = key == getattr(self, "_card_tab", "all")
-            text = labels[key] + (f" {counts[key]}" if counts and counts.get(key) else "")
-            b.config(text=text, bg="#34344c" if on else BG, fg=FG if on else MUTED,
-                     activebackground="#3a3a52", activeforeground=FG,
-                     font=(FONT, self.fs, "bold" if on else "normal"))
+        tb = getattr(self, "_tabbar", None)
+        if tb is None:
+            return
+        if tb.selected() != getattr(self, "_card_tab", "all"):
+            tb.select(self._card_tab)
+        if counts is not None:
+            # 전체 탭에는 숫자를 달지 않는다 (나머지 합이라 눈만 어지럽다)
+            tb.set_counts({k: v for k, v in counts.items() if k != "all"})
 
     @staticmethod
     def _url_label(url):
@@ -1660,16 +1872,31 @@ class App(tk.Tk):
                           "settings": js if isinstance(js, dict) else {},
                           "title": self._active_meta.get("title"), "img": self._active_meta.get("img"),
                           "sub": self._active_text or "준비 중…"})
-        for pos, it in enumerate(self.jobs.snapshot()):
-            items.append({"key": ("job", it["id"]), "state": "queued", "url": it["url"], "pos": pos,
+        snap = self.jobs.snapshot()
+        for pos, it in enumerate(snap):
+            items.append({"key": ("job", it["id"]), "state": "queued", "url": it["url"], "pos": pos, "n": len(snap),
                           "settings": {"audio_only": it.get("audio_only"), "quality": it.get("quality"),
-                                       "format": it.get("format"), "out_dir": it.get("out_dir")}})
+                                       "format": it.get("format"), "out_dir": it.get("out_dir"),
+                                       "audio_quality": it.get("audio_quality")}})
         items.extend(reversed(self._recent))
         return items
 
     @staticmethod
     def _card_tab_of(state):
-        return "active" if state in ("active", "queued") else "done" if state in ("ok", "partial") else "failed"
+        return {"active": "active", "queued": "queued", "ok": "done", "partial": "done"}.get(state, "failed")
+
+    @staticmethod
+    def _badge_text(settings):
+        """카드 꼬리표: 영상 · 1080p · MP4 / 음악 · MP3 · 320k"""
+        st = settings or {}
+        fmt = str(st.get("format") or "").upper()
+        if st.get("audio_only"):
+            aq = str(st.get("audio_quality") or "")
+            q = f"{aq}k" if aq.isdigit() and fmt in ("MP3", "M4A", "OPUS") else ""
+            return " · ".join(x for x in ("음악", fmt, q) if x)
+        q = str(st.get("quality") or "")
+        q = {"최고화질": "최고 화질"}.get(q, q)
+        return " · ".join(x for x in ("영상", q, fmt) if x)
 
     def _queued_sub(self, it, has_active):
         st = it.get("settings") or {}
@@ -1687,7 +1914,7 @@ class App(tk.Tk):
                 state, word = "queued", "곧 시작합니다"
             else:
                 state, word = "queued", f"{it.get('pos', 0) + 1}번째로 기다리는 중"
-        return state, word + (f" · {summary}" if summary else "")
+        return state, word
 
     def _card_sig(self, it, has_active):
         st = it["state"]
@@ -1695,7 +1922,7 @@ class App(tk.Tk):
             return ("active", it.get("title"), bool(it.get("img")))
         if st == "queued":
             qs, sub = self._queued_sub(it, has_active)
-            return ("queued", qs, sub, it.get("pos") == 0)
+            return ("queued", qs, sub, it.get("pos") == 0, it.get("pos") == it.get("n", 0) - 1)
         return (st, it.get("title"), it.get("sub"), bool(it.get("img")))
 
     def _render_cards(self, force=False):
@@ -1706,17 +1933,25 @@ class App(tk.Tk):
         except Exception as e:
             log(f"카드 목록 오류: {e}"); return
         has_active = any(it["state"] == "active" for it in items)
-        counts = {"all": len(items), "active": 0, "done": 0, "failed": 0}
+        counts = {"all": len(items), "active": 0, "queued": 0, "done": 0, "failed": 0}
         for it in items:
             counts[self._card_tab_of(it["state"])] += 1
         if counts != getattr(self, "_tab_counts", None):
             self._tab_counts = counts
             self._style_tabs(counts)
+            parts = [f"{w} {counts[k]}" for k, w in (("active", "받는 중"), ("queued", "대기"), ("done", "완료"),
+                                                     ("failed", "실패")) if counts[k]]
+            with contextlib.suppress(Exception):
+                self._footer_stats.config(text=" · ".join(parts))
+            self._sync_tab_actions()
         tab = getattr(self, "_card_tab", "all")
         pool = items if tab == "all" else [it for it in items if self._card_tab_of(it["state"]) == tab]
+        q = (self._search_var.get() if getattr(self, "_search_var", None) is not None else "").strip().lower()
+        if q:
+            pool = [it for it in pool if q in str(it.get("title") or "").lower() or q in str(it.get("url") or "").lower()]
         shown, hidden = pool[:self._CARD_CAP], max(0, len(pool) - self._CARD_CAP)
         sigs = tuple((it["key"], self._card_sig(it, has_active)) for it in shown)
-        order = (tab, sigs, hidden)
+        order = (tab, sigs, hidden, q)
         if not force and order == self._card_order:
             return
         keep = {}
@@ -1751,9 +1986,10 @@ class App(tk.Tk):
         for w in self._list.pack_slaves():
             w.pack_forget()
         if not shown:
-            self._card_empty.config(text={
+            self._card_empty.config(text=f"'{q}'와 맞는 항목이 없습니다." if q else {
                 "all": "아직 받은 영상이 없습니다.\n위 칸에 영상이나 사이트 주소를 붙여넣고 [다운로드]를 누르세요.",
-                "active": "받는 중이거나 기다리는 영상이 없습니다.",
+                "active": "지금 받는 영상이 없습니다.",
+                "queued": "기다리는 영상이 없습니다.\n주소를 여러 개 넣으면 여기서 순서를 바꿀 수 있습니다.",
                 "done": "완료한 영상이 없습니다.",
                 "failed": "실패한 영상이 없습니다."}[tab])
             self._card_empty.pack(fill="x", pady=28)
@@ -1763,7 +1999,7 @@ class App(tk.Tk):
                 c["frame"].pack(fill="x", pady=(0, 8))
         if hidden:
             self._card_more.config(text=f"외 {hidden}개가 더 있습니다."
-                                   + (" 기다리는 영상은 [대기열 보기]에서 모두 볼 수 있습니다." if tab in ("all", "active") else ""))
+                                   + (" 기다리는 영상은 [대기] 탭의 [순서 편집]에서 모두 볼 수 있습니다." if tab in ("all", "queued") else ""))
             self._card_more.pack(fill="x", pady=(0, 6))
         self._card_order = order
         if getattr(self, "_scroll_sync", None):
@@ -1791,35 +2027,43 @@ class App(tk.Tk):
         color = STATE_COLORS.get(shown_state, MUTED)
         settings = it.get("settings") or {}
         small = max(9, self.fs - 1)
-        f = tk.Frame(self._list, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
-        tk.Frame(f, bg=color, width=4).pack(side="left", fill="y")
+        CB = CARD_ITEM
+        f = tk.Frame(self._list, bg=CB, highlightthickness=1, highlightbackground="#34343f")
+        tk.Frame(f, bg=color, width=3).pack(side="left", fill="y")
         tf = tk.Frame(f, bg=SURFACE, width=120, height=68)
-        tf.pack_propagate(False); tf.pack(side="left", padx=(10, 12), pady=10)
+        tf.pack_propagate(False)
+        if not getattr(self, "_card_compact", False):  # 좁은 창에서는 썸네일 칸을 접어 글자 자리를 낸다
+            tf.pack(side="left", padx=(10, 12), pady=10)
+        else:
+            tk.Frame(f, bg=CB, width=10).pack(side="left")
         if it.get("img") is not None:
             tk.Label(tf, image=it["img"], bg=SURFACE).pack(expand=True)
         else:
-            tk.Label(tf, text="♪" if settings.get("audio_only") else "▶", bg=SURFACE, fg="#8a8aa8",
+            tk.Label(tf, text="♪" if settings.get("audio_only") else "▶", bg=SURFACE, fg="#6f6f88",
                      font=(FONT, 20)).pack(expand=True)
-        acts = tk.Frame(f, bg=CARD); acts.pack(side="right", padx=(6, 12))
-        mid = tk.Frame(f, bg=CARD); mid.pack(side="left", fill="both", expand=True, pady=10)
+        acts = tk.Frame(f, bg=CB); acts.pack(side="right", padx=(6, 12))
+        mid = tk.Frame(f, bg=CB); mid.pack(side="left", fill="both", expand=True, pady=10)
         wrap = self._card_wrap()
         title = it.get("title") or self._url_label(it.get("url"))
         if len(title) > 140:
             title = title[:137] + "…"
-        tl = tk.Label(mid, text=title, bg=CARD, fg=FG, font=(FONT, self.fs, "bold"), anchor="w",
+        tl = tk.Label(mid, text=title, bg=CB, fg=FG, font=self._f(0, "semi"), anchor="w",
                       justify="left", wraplength=wrap)
         tl.pack(fill="x")
-        meta = tk.Frame(mid, bg=CARD); meta.pack(fill="x", pady=(3, 0))
-        tk.Label(meta, text="● " + self._STATE_WORDS.get(shown_state, ""), bg=CARD, fg=color,
-                 font=(FONT, small, "bold")).pack(side="left", anchor="n")
+        meta = tk.Frame(mid, bg=CB); meta.pack(fill="x", pady=(4, 0))
+        tk.Label(meta, text="● " + self._STATE_WORDS.get(shown_state, ""), bg=CB, fg=color,
+                 font=self._f(-1, "semi")).pack(side="left", anchor="n")
+        _badge = self._badge_text(settings)
+        if _badge and st != "active":
+            self._pill(meta, _badge, CB).pack(side="left", padx=(8, 0), anchor="n")
         if st == "failed" and error_category(sub) in ("unsupported", "not_found", "extractor"):
             sub += " · 사이트 주소라면 [사이트에서 영상 찾기]로 페이지 속 영상을 찾아보세요."
         if st in ("ok", "partial", "failed", "cancelled") and it.get("url") and it.get("title"):
             sub = (sub + " · " if sub and sub != it.get("title") else "") + host_of(it["url"])
             if sub.startswith(it.get("title") or "\0"):
                 sub = sub[len(it["title"]):].lstrip(" ·") or host_of(it["url"])
-        sl = tk.Label(meta, text=sub, bg=CARD, fg=MUTED, font=(FONT, small), anchor="w",
-                      justify="left", wraplength=max(160, wrap - 90))
+        sl = tk.Label(meta, text=sub, bg=CB, fg=MUTED, font=(FONT, small), anchor="w",
+                      justify="left", wraplength=max(160, wrap - 90 - (len(_badge) * 7 if _badge else 0)))
         sl.pack(side="left", padx=(8, 0), fill="x", expand=True)
         bar = None
         if st == "active":
@@ -1835,7 +2079,16 @@ class App(tk.Tk):
             _b("취소", self.cancel_current)
         elif st == "queued":
             jid = it["key"][1]
-            if it.get("pos", 0) > 0:
+            pos, n = it.get("pos", 0), it.get("n", 1)
+            if n > 1:
+                _up = _b("↑", lambda j=jid: self._card_move(j, -1))
+                _dn = _b("↓", lambda j=jid: self._card_move(j, 1))
+                if pos == 0:
+                    _up.config(state="disabled")
+                if pos >= n - 1:
+                    _dn.config(state="disabled")
+                Tooltip(_up, "한 칸 앞으로"); Tooltip(_dn, "한 칸 뒤로")
+            if pos > 1:
                 _b("맨 앞으로", lambda j=jid: self._card_front(j))
             _b("빼기", lambda j=jid: self._card_remove_job(j))
         elif st in ("ok", "partial"):
@@ -1866,18 +2119,62 @@ class App(tk.Tk):
             if st == "failed":
                 _items.append(("yt-dlp 업데이트 확인", lambda: self._update_ytdlp(manual=True)))
                 _items.append(("실패 기록 폴더 열기", self._open_failure_dir))
+            if st == "queued":
+                _jid = it["key"][1]
+                _items[:0] = [("맨 앞으로", lambda j=_jid: self._card_front(j), lambda p=it.get("pos", 0): p > 0),
+                              ("맨 뒤로", lambda j=_jid: self._card_move(j, 10 ** 6),
+                               lambda p=it.get("pos", 0), n=it.get("n", 1): p < n - 1),
+                              ("대기열에서 빼기", lambda j=_jid: self._card_remove_job(j)), (None, None)]
             if st in ("ok", "partial"):
                 _fs = [f for f in (it.get("files") or []) if os.path.isfile(f)]
                 if _fs:
                     _items[:0] = [("재생", lambda f=_fs[0]: self._open_file(f)),
                                   ("파일 위치 보기", lambda f=_fs[0]: self._reveal_file(f))]
+                    _items += [(None, None), ("파일 삭제 (휴지통으로)…", lambda r=it: self._card_delete_files(r))]
                     for w in (f, tl, sl):  # 카드를 두 번 누르면 재생
                         w.bind("<Double-Button-1>", lambda e, p=_fs[0]: self._open_file(p))
                 _items.append(("폴더 열기", lambda d=settings.get("out_dir"): self.open_folder(d)))
             for w in (f, tl, sl, mid, meta):
                 with contextlib.suppress(Exception):
                     self._context_menu_for(w, _items)
-        return {"frame": f, "title": tl, "sub": sl, "bar": bar}
+        self._fit_card_text(f, acts, tl, sl, meta)
+        return {"frame": f, "title": tl, "sub": sl, "bar": bar, "acts": acts, "meta": meta}
+
+    def _fit_card_text(self, f, acts, tl, sl, meta):
+        """제목·설명 줄바꿈 폭을 카드의 실제 남는 너비로 (오른쪽 버튼 묶음이 글자를 덮지 않게)."""
+        with contextlib.suppress(Exception):
+            lw = self._list.winfo_width()
+            lw = lw if lw > 1 else 700
+            thumb = 0 if getattr(self, "_card_compact", False) else 142
+            avail = lw - 5 - thumb - acts.winfo_reqwidth() - 34
+            tl.config(wraplength=max(140, avail))
+            used = sum(w.winfo_reqwidth() + 8 for w in meta.pack_slaves() if w is not sl)
+            sl.config(wraplength=max(110, avail - used))
+
+    def _pill(self, parent, text, bg):
+        """둥근 작은 꼬리표 (형식·음질 표시)."""
+        fnt = self._f(-2) if self.fs > 9 else self._f(-1)
+        m = tkfont.Font(font=fnt)
+        w, h = m.measure(text) + 14, m.metrics("linespace") + 4
+        c = tk.Canvas(parent, width=w, height=h, bg=bg, highlightthickness=0, bd=0)
+        draw_round(c, 0, 0, w, h, h // 2, "#363646")
+        c.create_text(w // 2, h // 2, text=text, font=fnt, fill="#c9c9da")
+        return c
+
+    def _card_delete_files(self, rec):
+        from core import move_to_trash
+        files = [f for f in (rec.get("files") or []) if os.path.isfile(f) and not f.endswith(".txt")]
+        if not files:
+            self.status.config(text="지울 파일이 없습니다. 이미 옮겼거나 지웠을 수 있습니다."); return
+        if not messagebox.askyesno("파일 삭제", "이 파일을 휴지통으로 보낼까요?\n\n" +
+                                   "\n".join(os.path.basename(f) for f in files[:5]), default="no", parent=self):
+            return
+        moved, failed = move_to_trash(files)
+        if not failed:
+            self._recent = [r for r in self._recent if r is not rec]
+        self.status.config(text=f"휴지통으로 보냈습니다: {os.path.basename(files[0])}" if not failed
+                           else "파일이 사용 중이거나 권한이 없어 지우지 못했습니다. 재생 중이면 닫고 다시 해 보세요.")
+        self._render_cards(force=True)
 
     def _open_failure_log(self, path):
         """실패 기록 파일을 연다(메모장 등). 파일 탐색기에서도 선택해 보여 준다."""
@@ -2389,24 +2686,32 @@ class App(tk.Tk):
             self.after(1500, self._watch_clipboard)
 
     _WIDGET_KEYS = ("quality", "cookies", "audio_only", "playlist", "subtitles",
-                    "format", "open_when_done", "large_font")
+                    "format", "open_when_done", "large_font", "mode", "music_format", "audio_quality",
+                    "music_cover", "music_tags")
     def _widget_values(self):
+        music = self._mode() == "music"
         return {
             "quality": self.quality.get(),
             "cookies": {v: k for k, v in self._cookie_labels.items()}.get(self.cookies.get(), "chrome"),
-            "audio_only": self.audio.get(), "playlist": self.playlist.get(),
+            "audio_only": music, "playlist": self.playlist.get(),
             "subtitles": self.subs.get(), "format": self.fmt.get(),
             "open_when_done": self.open_done.get(), "large_font": self.large_font.get(),
+            "mode": "music" if music else "video", "music_format": self.mfmt.get(),
+            "audio_quality": self.aq.get(), "music_cover": self.music_cover.get(), "music_tags": self.music_tags.get(),
         }
     def _apply_widget_values(self, values):
         if values.get("quality"): self.quality.set(values["quality"])
         if values.get("cookies"): self.cookies.set(self._cookie_labels.get(values["cookies"], "Chrome"))
-        if values.get("format"): self.fmt.set(values["format"])
-        for key, var in (("audio_only", self.audio), ("playlist", self.playlist),
-                         ("subtitles", self.subs), ("open_when_done", self.open_done),
-                         ("large_font", self.large_font)):
+        if values.get("format") in VIDEO_FORMATS: self.fmt.set(values["format"])
+        if values.get("music_format") in AUDIO_FORMATS: self.mfmt.set(values["music_format"])
+        if values.get("audio_quality") in AUDIO_QUALITIES: self.aq.set(values["audio_quality"])
+        for key, var in (("playlist", self.playlist), ("subtitles", self.subs), ("open_when_done", self.open_done),
+                         ("large_font", self.large_font), ("music_cover", self.music_cover),
+                         ("music_tags", self.music_tags)):
             if key in values:
                 var.set(bool(values[key]))
+        if values.get("mode") in ("video", "music") and values["mode"] != self._mode():
+            self._set_mode(values["mode"], save=False)
 
     def _settings_transient_guard(self) -> bool:
         """시작 시 설정을 못 읽었으면 프록시 확인 전 작업을 막는다.
@@ -2433,7 +2738,7 @@ class App(tk.Tk):
             self.write("설정 파일을 지금 읽을 수 없어 마지막 설정을 그대로 씁니다.")
             self.settings.update(self._widget_values())
             self._sync_adv_label()
-            return dict(self.settings)
+            return job_settings_for_mode(self.settings)
         # 위젯을 건드리지 않았는데 파일이 바뀌었으면(다른 창/CLI) 위젯을
         # fresh로 맞춘다. 안 그러면 옛 위젯 값이 "사용자 변경"으로 오인돼
         # 상대 변경을 되돌린다 (44회차 재현).
@@ -2484,10 +2789,8 @@ class App(tk.Tk):
                         self.settings["window_y"] = self.winfo_y()
                     self.settings["window_maximized"] = False
         self._settings_base = dict(fresh)
-        if self.audio.get() and self.fmt.get() not in ("mp3", "m4a"):
-            self.fmt.set("mp3")
-        elif not self.audio.get() and self.fmt.get() in ("mp3", "m4a"):
-            self.audio.set(True)
+        for k in ("music_dir", "auto_find"):
+            self.settings[k] = fresh.get(k, self.settings.get(k))
         self.settings.update(self._widget_values())
         if self.settings != fresh:  # 바뀐 게 없으면 재작성+fsync 낭비 방지
             if save_settings(self.settings, base=self._settings_base, timeout=0.5):
@@ -2498,7 +2801,8 @@ class App(tk.Tk):
         else:
             self._settings_base = dict(self.settings)
         self._sync_adv_label()
-        return dict(self.settings)
+        # 작업용 설정: 음악 탭이면 음원만·음악 폴더·커버/곡 정보 (저장 설정은 그대로)
+        return job_settings_for_mode(self.settings)
 
     def _cooldown_note(self, urls):
         """넣은 주소 중 쿨다운(429) 대기 중인 게 있으면 상태줄 병기 문구 (69회차 B)."""
@@ -2610,7 +2914,7 @@ class App(tk.Tk):
         cf = self.settings.get("cookie_file")
         if cf:
             parts.append("쿠키 파일 사용 중 (브라우저 선택 무시)" if Path(str(cf).strip().strip('"')).expanduser().is_file()
-                         else "⚠ 쿠키 파일이 없습니다 (고급 설정 확인)")
+                         else "⚠ 쿠키 파일이 없습니다 ([설정] 확인)")
         if self.settings.get("speed_limit_kbps"):
             parts.append(f"속도 제한 {self.settings['speed_limit_kbps']}KB/s")
         elif self.settings.get("connections"):
@@ -2626,11 +2930,10 @@ class App(tk.Tk):
             parts.append(f"파일 이름: {_FNS.get(self.settings.get('filename_style'), '')}")
         if not self.settings.get("ytdlp_auto_update", True):
             parts.append("yt-dlp 자동 업데이트 끔")
-        if self.settings.get("topmost"):
-            parts.append("항상 위")
-        if self.settings.get("clipboard_watch"):
-            parts.append("복사 URL 자동 가져오기")
-        lbl.config(text="고급 설정: " + (" · ".join(parts) if parts else "사용 안 함"))
+        if not self.settings.get("auto_find", True):
+            parts.append("실패 시 자동 찾기 끔")
+        # 기본값(항상 위·복사 주소 가져오기)은 늘어놓지 않는다: 바꾼 것만 보이게
+        lbl.config(text=("⚙ " + " · ".join(parts)) if parts else "")
         _ck = getattr(self, "cookies", None)
         if _ck is not None:
             with __import__("contextlib").suppress(Exception):
@@ -2643,18 +2946,16 @@ class App(tk.Tk):
         잠그면 그 헛수고가 없고 상태도 눈에 보인다."""
         import contextlib as _ctx
         with _ctx.suppress(Exception):
+            _ws = (self.quality, self.cookies, self.fmt, self.mfmt, self.aq, self._cb_play, self._cb_play_m,
+                   self._cb_subs, self._cb_cover, self._cb_tags,
+                   self._b_paste, self._b_change, self._b_hist, self._b_adv, self._b_find)
             if on:
-                for w in (self.quality, self.cookies, self.fmt, self._cb_audio, self._cb_play,
-                          self._cb_subs, self._cb_open, self._cb_large,
-                          self._b_paste, self._b_change, self._b_hist, self._b_adv, self._b_find):
+                for w in _ws:
                     w.config(state="disabled")
             else:
-                self.quality.config(state="disabled" if self.audio.get() else "readonly")
-                self.fmt.config(state="readonly")
-                for w in (self._cb_audio, self._cb_play, self._cb_subs, self._cb_open, self._cb_large):
+                for w in _ws:
                     w.config(state="normal")
-                for w in (self._b_paste, self._b_change, self._b_hist, self._b_adv, self._b_find):
-                    w.config(state="normal")
+                self.aq.config(state="disabled" if self.mfmt.get() in ("flac", "wav") else "normal")
                 self._sync_adv_label()  # 쿠키 파일 사용 중이면 로그인 콤보 비활성 복원
 
     def _sync_title(self):
@@ -2699,11 +3000,17 @@ class App(tk.Tk):
         self.after_idle(self._layout_options)  # 라벨 길이 변화로 접기 재평가 (63회차 B)
 
     def _sync_resume_btn(self):
+        """대기열 멈춤/다시 시작 한 버튼 (2.4). 멈춰 있으면 다시 시작, 받는 중이면 멈춤."""
         self._sync_title()
         btn = getattr(self, "resume_btn", None)
         if btn is not None:
-            btn.config(text="대기열 다시 시작",
-                       state="normal" if (self.jobs.is_paused() and self.pending) else "disabled")
+            if self.jobs.is_paused():
+                btn.config(text="대기열 다시 시작", state="normal" if self.pending else "disabled")
+            else:
+                running = bool(self.pending) or getattr(self, "_worker_current", None) is not None
+                btn.config(text="대기열 멈춤", state="normal" if running else "disabled")
+        with contextlib.suppress(Exception):
+            self._sync_tab_actions()
 
     def _recover_idle(self):
         """pending이 0이면 busy/버튼/상태를 idle로 복구 (백오프 중 비우기 등)."""
@@ -3361,11 +3668,11 @@ class App(tk.Tk):
 
     def _advanced(self):
         if getattr(self, "_preview_busy", False):
-            self.status.config(text="영상 정보를 확인하는 중입니다. 끝나면 고급 설정을 여세요."); return
+            self.status.config(text="영상 정보를 확인하는 중입니다. 끝나면 설정을 여세요."); return
         if getattr(self, "_adv_win", None) is not None and self._adv_win.winfo_exists():
             self._adv_win.lift(); self._adv_win.focus_set(); return
         self.collect_settings()  # 외부 변경(프록시 등) stale 값으로 되돌리지 않게 동기화
-        win = tk.Toplevel(self); self._adv_win = win; win.title("고급 설정"); self._fit(win, 480, 620, min_h=520)
+        win = tk.Toplevel(self); self._adv_win = win; win.title("설정"); self._fit(win, 480, 680, min_h=520)
         win.configure(bg=BG); win.transient(self); win.grab_set()
         brow = tk.Frame(win, bg=BG); brow.pack(side="bottom", pady=16)
         _adv_feedback = tk.Label(win, text="", bg=BG, fg=MUTED, font=(FONT, self.fs),
@@ -3507,6 +3814,18 @@ class App(tk.Tk):
         _cb_recf.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
             (_cb_recf, "영상 주소를 찾을 수 없거나 받을 수 없는 사이트에서, 화면 없는 브라우저로 영상을 최대 16배속으로 "
                        "재생하며 플레이어가 받는 데이터를 그대로 저장합니다. DRM 보호 영상은 받지 않습니다."))
+        autof = tk.BooleanVar(value=self.settings.get("auto_find", True))
+        _cb_autof = ttk.Checkbutton(win, text="받기에 실패하면 사이트에서 영상 자동으로 찾기", variable=autof)
+        _cb_autof.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+            (_cb_autof, "주소로 바로 받지 못하면 [사이트에서 영상 찾기]와 같은 방법으로 페이지 속 영상을 찾아 대표 영상을 받습니다."))
+        opend = tk.BooleanVar(value=self.open_done.get())
+        _cb_opend = ttk.Checkbutton(win, text="다 받으면 저장 폴더 열기", variable=opend)
+        _cb_opend.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+            (_cb_opend, "대기열을 모두 받으면 저장 폴더를 엽니다."))
+        large = tk.BooleanVar(value=self.large_font.get())
+        _cb_large2 = ttk.Checkbutton(win, text="큰 글씨 (다시 시작하면 적용)", variable=large)
+        _cb_large2.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+            (_cb_large2, "글자를 크게 합니다. 프로그램을 다시 시작하면 적용됩니다."))
         ytu = tk.BooleanVar(value=self.settings.get("ytdlp_auto_update", True))
         _cb_ytu = ttk.Checkbutton(win, text="yt-dlp 자동 업데이트 (하루 한 번 확인)", variable=ytu)
         _cb_ytu.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
@@ -3550,7 +3869,8 @@ class App(tk.Tk):
             self.settings.update({"thumbnail": thumb.get(), "topmost": top.get(),
                                   "clipboard_watch": clip.get(), "embed_chapters": chap.get(),
                                   "ytdlp_auto_update": ytu.get(), "auto_preview": autop.get(),
-                                  "record_fallback": recf.get(),
+                                  "record_fallback": recf.get(), "auto_find": autof.get(),
+                                  "open_when_done": opend.get(), "large_font": large.get(),
                                   "filename_style": next((k for k, v in _FNS.items() if v == fn_style.get()), "title")})
             from core import validate_settings as _vs
             self.settings = _vs(self.settings)  # 따옴표 경로 등 정규화값으로 교체
@@ -3562,8 +3882,10 @@ class App(tk.Tk):
             self.jobs.refresh_sensitive(self.settings.get("proxy", ""), self.settings.get("cookie_file", ""))
             self._persist_queue()
             self.attributes("-topmost", top.get())
+            _large_changed = large.get() != self.large_font.get()
+            self.open_done.set(opend.get()); self.large_font.set(large.get())
             self._sync_adv_label()
-            _save_msg = "고급 설정을 저장했습니다."
+            _save_msg = "설정을 저장했습니다." + (" 글씨 크기는 다시 시작하면 바뀝니다." if _large_changed else "")
             _waiting = len(self.jobs)
             if _waiting and _old_sensitive != (self.settings.get("proxy", ""),
                                                 self.settings.get("cookie_file", "")):
@@ -3574,12 +3896,14 @@ class App(tk.Tk):
             self._mark_preview_stale()
             self._adv_win.destroy(); self.url.focus_set()
         _initial = ({k: e.get() for k, e in entries.items()},
-                    (thumb.get(), top.get(), clip.get(), chap.get(), ytu.get(), fn_style.get(), autop.get()))
+                    (thumb.get(), top.get(), clip.get(), chap.get(), ytu.get(), fn_style.get(), autop.get(),
+                     autof.get(), opend.get(), large.get()))
         def _close_adv():
             _now = ({k: e.get() for k, e in entries.items()},
-                    (thumb.get(), top.get(), clip.get(), chap.get(), ytu.get(), fn_style.get(), autop.get()))
+                    (thumb.get(), top.get(), clip.get(), chap.get(), ytu.get(), fn_style.get(), autop.get(),
+                     autof.get(), opend.get(), large.get()))
             if _now != _initial and not messagebox.askyesno(
-                    "고급 설정", "바꾼 내용이 저장되지 않았습니다. 버리고 닫을까요?",
+                    "설정", "바꾼 내용이 저장되지 않았습니다. 버리고 닫을까요?",
                     default="no", parent=self._adv_win):
                 return
             self._adv_win.destroy(); self.url.focus_set()
@@ -3663,7 +3987,7 @@ class App(tk.Tk):
 
     def open_folder(self, folder=None):
         try:
-            p = Path(folder or self.settings["out_dir"]); p.mkdir(parents=True, exist_ok=True)
+            p = Path(folder or self._mode_folder()); p.mkdir(parents=True, exist_ok=True)
             if hasattr(os, "startfile"):
                 os.startfile(p)
             else:
@@ -3675,18 +3999,20 @@ class App(tk.Tk):
     def change_folder(self):
         if getattr(self, "_preview_busy", False):
             self.status.config(text="영상 정보를 확인하는 중입니다. 끝나면 폴더를 바꾸세요."); return
-        d = filedialog.askdirectory(initialdir=self.settings["out_dir"])
+        key = "music_dir" if self._mode() == "music" else "out_dir"
+        d = filedialog.askdirectory(initialdir=self._mode_folder(), parent=self,
+                                    title="음악 저장 폴더" if key == "music_dir" else "영상 저장 폴더")
         if d:
-            old = self.settings["out_dir"]
-            self.settings["out_dir"] = d
+            old = self.settings.get(key)
+            self.settings[key] = d
             if save_settings(self.settings, base=self._settings_base):
                 self._settings_base = dict(self.settings)
             else:
-                self.settings["out_dir"] = old  # 라벨과 실제 저장 위치가 어긋나지 않게
+                self.settings[key] = old  # 라벨과 실제 저장 위치가 어긋나지 않게
                 self.status.config(text="설정 저장에 실패해 저장 폴더를 바꾸지 않았습니다.")
-            self.folder_lbl.config(text=self._folder_text())
-            if self.settings["out_dir"] == d:
-                self.status.config(text=f"저장 폴더를 바꿨습니다: {d}")
+            self._sync_folder_chip()
+            if self.settings.get(key) == d:
+                self.status.config(text=("음악" if key == "music_dir" else "영상") + f" 저장 폴더를 바꿨습니다: {d}")
 
     def _hook(self, d, cancel_event=None):
         if (cancel_event or self.cancel).is_set():
@@ -3933,12 +4259,31 @@ class App(tk.Tk):
             self._sync_cancel_btn()
             if ok:
                 self.bell()  # 실패/취소에는 알림음을 울리지 않음
+            self._flash_taskbar()  # 다른 창을 보고 있으면 작업 표시줄 단추를 깜빡여 끝났음을 알린다
             _any_ok = getattr(self, "_session_any_ok", False)
             self._session_any_ok = False  # 다음 묶음으로 성공 플래그가 새지 않게 (67회차 B)
             if _any_ok and self.open_done.get():
                 self.open_folder(getattr(self, "_last_job_dir", None))
         self._sync_resume_btn()
         self._persist_queue()
+
+    def _flash_taskbar(self):
+        """창이 앞에 없을 때만 작업 표시줄 단추를 깜빡인다 (윈도우). 창을 누르면 멈춘다."""
+        if not sys.platform.startswith("win"):
+            return
+        with contextlib.suppress(Exception):
+            if self.focus_displayof() is not None:
+                return
+            import ctypes
+            from ctypes import wintypes
+
+            class FLASHWINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+                            ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD)]
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
+            # FLASHW_TRAY(2) | FLASHW_TIMERNOFG(12): 창을 앞으로 가져올 때까지
+            fi = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 2 | 12, 0, 0)
+            ctypes.windll.user32.FlashWindowEx(ctypes.byref(fi))
 
     def _on_preview_result(self, ev):
         _k, gen, url, meta, err = ev

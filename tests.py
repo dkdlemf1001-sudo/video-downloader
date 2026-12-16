@@ -3305,7 +3305,7 @@ class TestRound61(unittest.TestCase):
         src = Path("gui.py").read_text(encoding="utf-8")
         self.assertIn("_text_with_scroll", src)
         self.assertIn("_layout_options", src)
-        self.assertIn("pack(in_=opt2", src)
+        self.assertIn("_flow_options", src)  # 2.4: 옵션은 창 너비에 맞춰 흘려 놓는다
 
 
 class TestRound62(unittest.TestCase):
@@ -5889,6 +5889,304 @@ class TestGluedUrls(unittest.TestCase):
                      "https://web.archive.org/web/20200101000000/https://example.com/v",
                      "https://a.com/p#https://b.com/x"):
             self.assertEqual(core.split_urls(keep), [keep])
+
+
+class TestV24Music(unittest.TestCase):
+    """2.4: 음악 탭(음원만 추출) 설정과 yt-dlp 옵션."""
+    def test_job_settings_for_mode(self):
+        base = core.validate_settings({"out_dir": "/tmp/v", "music_dir": "/tmp/m", "format": "webm",
+                                       "mode": "music", "music_format": "m4a", "audio_quality": "256",
+                                       "music_cover": False, "music_tags": True, "subtitles": True})
+        m = core.job_settings_for_mode(base)
+        self.assertTrue(m["audio_only"]); self.assertEqual(m["format"], "m4a")
+        self.assertEqual(os.path.normpath(m["out_dir"]), os.path.normpath(os.path.abspath("/tmp/m")))
+        self.assertFalse(m["embed_cover"]); self.assertTrue(m["add_metadata"]); self.assertFalse(m["subtitles"])
+        v = core.job_settings_for_mode({**base, "mode": "video"})
+        self.assertFalse(v["audio_only"]); self.assertEqual(v["format"], "webm")
+        self.assertEqual(os.path.normpath(v["out_dir"]), os.path.normpath(os.path.abspath("/tmp/v")))
+        # 영상 탭인데 저장된 형식이 음원이면 mp4로
+        self.assertEqual(core.job_settings_for_mode({**base, "mode": "video", "format": "mp3"})["format"], "mp4")
+        # 음악 폴더를 안 정했으면 기본 음악 폴더
+        self.assertEqual(core.job_settings_for_mode({**base, "music_dir": ""})["out_dir"], str(core.DEFAULT_MUSIC_OUT))
+
+    def test_old_audio_only_settings_move_to_music_tab(self):
+        s = core.validate_settings({"audio_only": True, "format": "m4a"})
+        self.assertEqual(s["mode"], "music"); self.assertEqual(s["music_format"], "m4a")
+        self.assertEqual(core.validate_settings({"format": "mp4"})["mode"], "video")
+        # 이미 탭을 고른 설정은 건드리지 않는다
+        self.assertEqual(core.validate_settings({"audio_only": True, "mode": "video"})["mode"], "video")
+        self.assertEqual(core.validate_settings({"mode": "음악"})["mode"], "video")
+        self.assertEqual(core.validate_settings({"music_format": "aac", "audio_quality": "999"})["music_format"], "mp3")
+
+    def _pps(self, **kw):
+        st = core.job_settings_for_mode(core.validate_settings({"mode": "music", "cookies": "none", **kw}))
+        opts = {}
+        core._apply_format_opts(opts, st, "/usr/bin/ffmpeg")
+        return opts, {p["key"]: p for p in opts.get("postprocessors", [])}
+
+    def test_audio_postprocessors(self):
+        opts, pp = self._pps(music_format="mp3", audio_quality="320")
+        self.assertEqual(pp["FFmpegExtractAudio"]["preferredcodec"], "mp3")
+        self.assertEqual(pp["FFmpegExtractAudio"]["preferredquality"], "320")
+        self.assertIn("FFmpegMetadata", pp)  # 곡 정보 기본 켜짐
+        self.assertIn("EmbedThumbnail", pp); self.assertTrue(opts.get("writethumbnail"))
+        _, pp = self._pps(music_format="m4a", audio_quality="best")
+        self.assertEqual(pp["FFmpegExtractAudio"]["preferredquality"], "0")
+        _, pp = self._pps(music_format="flac", audio_quality="128")
+        self.assertNotIn("preferredquality", pp["FFmpegExtractAudio"])  # 무손실은 비트레이트 없음
+        opts, pp = self._pps(music_format="wav")
+        self.assertNotIn("EmbedThumbnail", pp)  # WAV는 커버를 못 넣는다
+        opts, pp = self._pps(music_format="mp3", music_cover=False, music_tags=False)
+        self.assertNotIn("EmbedThumbnail", pp); self.assertNotIn("FFmpegMetadata", pp)
+        self.assertFalse(opts.get("writethumbnail"))
+        _o = {}
+        core._apply_format_opts(_o, core.validate_settings({"format": "opus", "audio_only": True}), None)
+        self.assertTrue(core.format_selector("최고화질", True, True, "opus").startswith("bestaudio[acodec^=opus]"))
+
+    def test_opus_cover_needs_mutagen(self):
+        from unittest import mock
+        with mock.patch.object(core, "_has_mutagen", return_value=False):
+            opts, pp = self._pps(music_format="opus")
+            self.assertNotIn("EmbedThumbnail", pp)  # 없으면 실패 대신 커버 없이 저장
+            opts, pp = self._pps(music_format="mp3")
+            self.assertIn("EmbedThumbnail", pp)  # mp3는 ffmpeg로 넣는다
+        with mock.patch.object(core, "_has_mutagen", return_value=True):
+            _, pp = self._pps(music_format="opus")
+            self.assertIn("EmbedThumbnail", pp)
+        with mock.patch.object(core, "_has_mutagen", return_value=False), \
+                mock.patch.object(core, "_probe_beside", return_value=False):
+            _, pp = self._pps(music_format="m4a")
+            self.assertNotIn("EmbedThumbnail", pp)  # m4a는 mutagen이나 ffprobe 중 하나는 있어야
+        with mock.patch.object(core, "_has_mutagen", return_value=False), \
+                mock.patch.object(core, "_probe_beside", return_value=True):
+            _, pp = self._pps(music_format="m4a")
+            self.assertIn("EmbedThumbnail", pp)
+
+
+class TestV24Trash(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "윈도우 휴지통은 셸 API")
+    def test_move_to_trash_freedesktop(self):
+        d = tempfile.mkdtemp()
+        old = os.environ.get("XDG_DATA_HOME")
+        os.environ["XDG_DATA_HOME"] = str(Path(d) / "share")
+        self.addCleanup(lambda: os.environ.pop("XDG_DATA_HOME") if old is None else os.environ.__setitem__("XDG_DATA_HOME", old))
+        a = Path(d) / "노래.mp3"; a.write_bytes(b"x")
+        b = Path(d) / "sub"; b.mkdir(); b2 = b / "노래.mp3"; b2.write_bytes(b"y")
+        moved, failed = core.move_to_trash([str(a), str(b2), str(a), str(Path(d) / "없음.mp4")])
+        self.assertEqual((moved, failed), (2, []))
+        self.assertFalse(a.exists()); self.assertFalse(b2.exists())
+        files = sorted(p.name for p in (Path(d) / "share" / "Trash" / "files").iterdir())
+        self.assertEqual(files, ["노래 (2).mp3", "노래.mp3"])  # 같은 이름은 번호를 붙여 덮어쓰지 않는다
+        info = (Path(d) / "share" / "Trash" / "info" / "노래.mp3.trashinfo").read_text(encoding="utf-8")
+        self.assertIn("Path=", info); self.assertIn("DeletionDate=", info)
+        self.assertEqual(core.move_to_trash([]), (0, []))
+
+
+class TestV24AutoFind(unittest.TestCase):
+    """2.4: 받기에 실패하면 사이트에서 영상 찾기를 자동으로 돌려 대표 영상을 받는다."""
+    def setUp(self):
+        from unittest import mock
+        self.d = tempfile.mkdtemp()
+        p = mock.patch.object(core, "FAILURE_DIR", Path(self.d) / "fl"); p.start(); self.addCleanup(p.stop)
+        os.environ["VD_NO_SNIFF"] = "1"
+        self.calls = []
+        def core_dl(url, settings, *a, **k):
+            self.calls.append((url, settings.get("referer"), settings.get("title_hint")))
+            if url.endswith(".m3u8"):
+                return core.DownloadResult(True, "완료: 페이지 영상")
+            return core.DownloadResult(False, "연결이 끊겼습니다 (10054)", category=self.cat)
+        self.scans = []
+        def scan(url, settings, **k):
+            self.scans.append((url, k.get("deep")))
+            return ([{"url": "https://ads.example/vast/preroll.mp4", "title": "광고", "ad": True},
+                     {"url": "https://cdn.example/v/index.m3u8", "title": "본 영상", "referer": url,
+                      "save_title": "페이지 제목", "extra": {"req_headers": {"Origin": "https://site.example"}}}], "")
+        for name, fn in (("_download_one_core", core_dl), ("scan_page", scan)):
+            p = mock.patch.object(core, name, side_effect=fn); p.start(); self.addCleanup(p.stop)
+        self.cat = "network"
+
+    def test_failure_falls_back_to_page_scan(self):
+        st = core.validate_settings({"out_dir": self.d, "cookies": "none"})
+        r = core.download_one("https://site.example/watch/1", st)
+        self.assertTrue(r.ok, r.message)
+        self.assertIn("자동으로 사이트에서 찾아 받음", r.message)
+        self.assertEqual(self.scans, [("https://site.example/watch/1", "auto")])
+        self.assertEqual(self.calls[-1], ("https://cdn.example/v/index.m3u8", "https://site.example/watch/1", "페이지 제목"))
+        self.assertFalse(any("ads.example" in c[0] for c in self.calls))  # 광고는 받지 않는다
+
+    def test_auto_find_can_be_turned_off(self):
+        st = core.validate_settings({"out_dir": self.d, "cookies": "none", "auto_find": False})
+        r = core.download_one("https://site.example/watch/2", st)
+        self.assertFalse(r.ok); self.assertEqual(self.scans, [])
+
+    def test_hard_refusals_do_not_scan(self):
+        for cat in ("drm", "private", "disk", "rate_limited"):
+            self.cat, self.scans = cat, []
+            r = core.download_one("https://site.example/watch/3", core.validate_settings({"out_dir": self.d}))
+            self.assertFalse(r.ok); self.assertEqual(self.scans, [], cat)
+
+    def test_direct_media_url_does_not_scan(self):
+        r = core.download_one("https://cdn.example/file.mp4", core.validate_settings({"out_dir": self.d}))
+        self.assertFalse(r.ok); self.assertEqual(self.scans, [])
+
+    def test_nothing_found_keeps_original_message(self):
+        from unittest import mock
+        with mock.patch.object(core, "scan_page", return_value=([], "못 찾음")):
+            r = core.download_one("https://site.example/watch/4", core.validate_settings({"out_dir": self.d}))
+        self.assertFalse(r.ok); self.assertIn("10054", r.message)
+        self.assertTrue(r.log_file and "자동 영상 찾기" in Path(r.log_file).read_text(encoding="utf-8-sig"))
+
+
+def _tk_root():
+    try:
+        import tkinter as tk
+        r = tk.Tk(); r.withdraw()
+        return r
+    except Exception as e:
+        raise unittest.SkipTest(f"화면 없음: {e}")
+
+
+class TestV24Widgets(unittest.TestCase):
+    """2.4: 둥근 버튼·드롭다운·체크박스·탭 막대가 tk 위젯처럼 동작한다."""
+    def setUp(self):
+        self.root = _tk_root(); self.addCleanup(self.root.destroy)
+
+    def test_round_button(self):
+        import widgets
+        hits = []
+        b = widgets.RoundButton(self.root, "받기", lambda: hits.append(1))
+        b.invoke(); self.assertEqual(hits, [1])
+        b.config(state="disabled"); b.invoke(); self.assertEqual(hits, [1])
+        self.assertEqual(str(b.cget("state")), "disabled")
+        b.config(text="다시 받기", state="normal"); self.assertEqual(b.cget("text"), "다시 받기")
+        b["text"] = "x"; self.assertEqual(b["text"], "x")
+
+    def test_dropdown_and_checkbox(self):
+        import widgets, tkinter as tk
+        got = []
+        d = widgets.Dropdown(self.root, ["mp3", "m4a", "flac"], labels={"flac": "FLAC (무손실)"})
+        d.pack(); self.root.deiconify(); self.root.update()
+        d.bind("<<ComboboxSelected>>", lambda e: got.append(d.get()))
+        d.set("flac"); self.assertEqual(d.get(), "flac"); self.assertIn("FLAC", d.cget("text"))
+        d.current(1); self.assertEqual(d.get(), "m4a")
+        d._choose("mp3"); self.root.update(); self.assertEqual(got, ["mp3"])
+        d.config(values=["a", "b"]); self.assertEqual(d.cget("values"), ("a", "b")); self.assertEqual(d.get(), "a")
+        d.config(state="disabled"); self.assertEqual(d.cget("state"), "disabled")
+        d.config(state="readonly"); self.assertEqual(d.cget("state"), "readonly")
+        v = tk.BooleanVar(master=self.root, value=False)
+        c = widgets.CheckBox(self.root, "앨범 커버", v)
+        c.invoke(); self.assertTrue(v.get())
+        c.config(state="disabled"); c.invoke(); self.assertTrue(v.get())
+
+    def test_tabbar_and_segmented(self):
+        import widgets
+        sel = []
+        t = widgets.TabBar(self.root, [("all", "전체"), ("done", "완료")], sel.append, font=("TkDefaultFont", 10),
+                           font_sel=("TkDefaultFont", 10, "bold"), panel="#222", fg="#fff", muted="#999",
+                           hover="#333", border="#444", accent="#6c5ce7")
+        t.set_counts({"done": 3}); t.select("done", notify=True)
+        self.assertEqual((t.selected(), sel), ("done", ["done"]))
+        t._step(1); self.assertEqual(t.selected(), "all")
+        s = widgets.Segmented(self.root, [("video", "영상"), ("music", "음악")], sel.append, font=("TkDefaultFont", 10),
+                              track="#222", fg="#fff", muted="#999", accent="#6c5ce7")
+        s.select("music", notify=True); self.assertEqual((s.get(), sel[-1]), ("music", "music"))
+
+    def test_pretendard_font_files(self):
+        import widgets
+        names = sorted(p.name for p in widgets.font_dir().glob("Pretendard-*.ttf"))
+        self.assertEqual(names, ["Pretendard-Bold.ttf", "Pretendard-Regular.ttf", "Pretendard-SemiBold.ttf"])
+        self.assertTrue((widgets.font_dir() / "OFL.txt").is_file())
+        fam, semi, ok = widgets.pick_fonts(self.root)
+        self.assertTrue(fam)
+
+
+class TestV24Gui(unittest.TestCase):
+    """2.4 화면: 음악 탭·저장 위치·목록 탭별 버튼·완료 파일 삭제."""
+    def setUp(self):
+        from unittest import mock
+        try:
+            import tkinter as tk
+            tk.Tk().destroy()
+        except Exception as e:
+            self.skipTest(f"화면 없음: {e}")
+        self.home = tempfile.mkdtemp()
+        for name, val in (("SETTINGS_FILE", Path(self.home) / "settings.json"),):
+            p = mock.patch.object(core, name, val); p.start(); self.addCleanup(p.stop)
+        import gui
+        p = mock.patch.object(gui.App, "_welcome", lambda self: None); p.start(); self.addCleanup(p.stop)
+        p = mock.patch.object(gui.App, "_ffmpeg_first_run", lambda self: None); p.start(); self.addCleanup(p.stop)
+        p = mock.patch.object(gui.App, "_startup_update_checks", lambda self: None); p.start(); self.addCleanup(p.stop)
+        p = mock.patch.object(gui.App, "_restore_queue", lambda self: None); p.start(); self.addCleanup(p.stop)
+        self.app = gui.App(); self.app.withdraw()
+        self.addCleanup(lambda: (setattr(self.app, "_closed", True), self.app.destroy()))
+        self.app.update()
+
+    def test_music_mode_job_settings(self):
+        from unittest import mock
+        app = self.app
+        app._set_mode("music"); app.mfmt.set("flac")
+        with mock.patch("gui.filedialog.askdirectory", return_value=str(Path(self.home) / "music")):
+            app.change_folder()  # 음악 탭에서 바꾸면 음악 폴더만 바뀐다
+        st = app.collect_settings()
+        self.assertTrue(st["audio_only"]); self.assertEqual(st["format"], "flac")
+        self.assertEqual(os.path.normpath(st["out_dir"]), os.path.normpath(str(Path(self.home) / "music")))
+        self.assertEqual(app._dl_btn.cget("text"), "음원 받기")
+        self.assertIn("music", app._folder_text()); self.assertNotIn(self.home, app._folder_text())
+        app._set_mode("video")
+        st = app.collect_settings()
+        self.assertFalse(st["audio_only"]); self.assertIn(st["format"], core.VIDEO_FORMATS)
+        self.assertNotEqual(st["out_dir"], str(Path(self.home) / "music"))
+        # 저장 설정 자체의 영상 폴더는 음악 폴더로 바뀌지 않는다
+        self.assertNotEqual(core.load_settings().get("out_dir"), str(Path(self.home) / "music"))
+
+    def test_tab_actions_follow_selected_tab(self):
+        app = self.app
+        shown = lambda: {w.cget("text") for w in app._srow.pack_slaves() + app._srowb.pack_slaves()
+                         if hasattr(w, "invoke")}
+        app._tabbar.select("done", notify=True); app.update()
+        self.assertTrue({"폴더 열기", "완료 파일 삭제", "완료 목록 지우기"} <= shown())
+        app._tabbar.select("failed", notify=True); app.update()
+        self.assertTrue({"실패 모두 다시 받기", "실패 목록 지우기"} <= shown())
+        app._tabbar.select("queued", notify=True); app.update()
+        self.assertTrue({"순서 편집", "대기열 비우기"} <= shown())
+
+    def test_delete_done_files_moves_to_trash(self):
+        from unittest import mock
+        app = self.app
+        f = Path(self.home) / "v.mp4"; f.write_bytes(b"x")
+        app._recent_add("https://e.com/v", {"out_dir": self.home}, "ok", "완료", title="v", files=[str(f)])
+        app._recent_add("https://e.com/w", {"out_dir": self.home}, "failed", "실패", title="w")
+        app._render_cards(force=True)
+        self.assertEqual(str(app._b_del_done.cget("state")), "normal")
+        with mock.patch("gui.messagebox.askyesno", return_value=True), \
+                mock.patch("core.move_to_trash", return_value=(1, [])) as mt:
+            app._delete_done_files()
+        mt.assert_called_once_with([str(f)])
+        self.assertEqual([r["state"] for r in app._recent], ["failed"])  # 완료 카드만 지움
+        self.assertEqual(str(app._b_del_done.cget("state")), "disabled")
+
+    def test_search_filters_cards(self):
+        app = self.app
+        app._recent_add("https://e.com/a", {}, "ok", "완료", title="고양이 영상")
+        app._recent_add("https://e.com/b", {}, "ok", "완료", title="강아지 노래")
+        app._search_var.set("강아지"); app.update()
+        titles = [c["title"].cget("text") for k, c in app._cards.items() if c["frame"].winfo_manager()]
+        self.assertEqual(titles, ["강아지 노래"])
+        app._search_var.set(""); app.update()
+
+    def test_queue_card_reorder(self):
+        import threading
+        app = self.app
+        app.jobs.set_paused(True)
+        for i in range(3):
+            app.jobs.put(f"https://e.com/q{i}", app.collect_settings(), threading.Event()); app.pending += 1
+        ids = [it["id"] for it in app.jobs.snapshot()]
+        app._card_move(ids[2], -1)
+        self.assertEqual([it["id"] for it in app.jobs.snapshot()], [ids[0], ids[2], ids[1]])
+        app._card_move(ids[0], 10 ** 6)
+        self.assertEqual([it["id"] for it in app.jobs.snapshot()][-1], ids[0])
+        app._sync_resume_btn()
+        self.assertEqual(app.resume_btn.cget("text"), "대기열 다시 시작")
 
 
 if __name__ == "__main__":
