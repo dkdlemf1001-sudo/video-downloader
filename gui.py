@@ -2146,7 +2146,13 @@ class App(tk.Tk):
             lw = self._list.winfo_width()
             lw = lw if lw > 1 else 700
             thumb = 0 if getattr(self, "_card_compact", False) else 142
-            avail = lw - 5 - thumb - acts.winfo_reqwidth() - 34
+            # 묶음 Frame의 reqwidth는 배치 계산 전(카드를 막 만든 때)엔 1이라 버튼 너비를 직접 더한다
+            aw = 0
+            for b in acts.pack_slaves():
+                px = b.pack_info().get("padx", 0)
+                px = sum(px) if isinstance(px, (tuple, list)) else int(px or 0)
+                aw += b.winfo_reqwidth() + px
+            avail = lw - 5 - thumb - max(aw, acts.winfo_reqwidth()) - 34
             tl.config(wraplength=max(140, avail))
             used = sum(w.winfo_reqwidth() + 8 for w in meta.pack_slaves() if w is not sl)
             sl.config(wraplength=max(110, avail - used))
@@ -3672,7 +3678,7 @@ class App(tk.Tk):
         if getattr(self, "_adv_win", None) is not None and self._adv_win.winfo_exists():
             self._adv_win.lift(); self._adv_win.focus_set(); return
         self.collect_settings()  # 외부 변경(프록시 등) stale 값으로 되돌리지 않게 동기화
-        win = tk.Toplevel(self); self._adv_win = win; win.title("설정"); self._fit(win, 480, 680, min_h=520)
+        win = tk.Toplevel(self); self._adv_win = win; win.title("설정"); self._fit(win, 560, 720, min_h=520)
         win.configure(bg=BG); win.transient(self); win.grab_set()
         brow = tk.Frame(win, bg=BG); brow.pack(side="bottom", pady=16)
         _adv_feedback = tk.Label(win, text="", bg=BG, fg=MUTED, font=(FONT, self.fs),
@@ -3700,8 +3706,16 @@ class App(tk.Tk):
         win.bind("<Button-5>", lambda e: _canvas.yview_scroll(3, "units"))
         _canvas.configure(yscrollincrement=24)
         win = _content  # 아래 위젯들은 스크롤 영역에 배치 (버튼 행은 바깥 고정)
-        _summary = tk.Label(win, text="", bg=BG, fg=MUTED, font=(FONT, self.fs))
-        _summary.pack(anchor="w", padx=16, pady=(12, 0))
+        tk.Label(win, text="설정", bg=BG, fg=FG, font=self._f(5, "bold"), anchor="w").pack(fill="x", padx=20, pady=(16, 0))
+        _summary = tk.Label(win, text="", bg=BG, fg=MUTED, font=self._f(-1), anchor="w")
+        _summary.pack(anchor="w", padx=20, pady=(2, 0))
+        def _section(title):
+            # 묶음 제목 + 가는 구분선 (시판 프로그램 설정 화면처럼 무엇이 어디 있는지 한눈에)
+            fr = tk.Frame(win, bg=BG); fr.pack(fill="x", padx=20, pady=(20, 2))
+            tk.Label(fr, text=title, bg=BG, fg="#b9adff", font=self._f(0, "semi"), anchor="w").pack(side="left")
+            tk.Frame(fr, bg=BORDER, height=1).pack(side="left", fill="x", expand=True, padx=(10, 0), pady=(2, 0))
+            return fr
+        _sections = {"speed_limit_kbps": "받기", "proxy": "프록시·로그인", "update_manifest_url": "업데이트"}
         fields = [
             ("속도 제한 KB/s (0=무제한) - 인터넷을 다른 일에도 쓸 때", "speed_limit_kbps"),
             ("동시 연결 수 (0=자동, 1=끄기, 최대 16) - 클수록 빠르지만 일부 사이트는 막을 수 있습니다", "connections"),
@@ -3712,14 +3726,22 @@ class App(tk.Tk):
         ]
         entries = {}
         for label, key in fields:
-            _fl = tk.Label(win, text=label, bg=BG, fg=FG, font=(FONT, self.fs),
-                           wraplength=420, justify="left")
-            _fl.pack(anchor="w", fill="x", padx=16, pady=(12, 2))
-            _fl.bind("<Configure>", lambda e, w=_fl: w.config(wraplength=max(200, e.width - 4)))
-            e = tk.Entry(win, font=(FONT, self.fs), bg=CARD, fg=FG, insertbackground=FG, relief="flat",
-                         highlightthickness=2, highlightcolor="#9d8cff", highlightbackground=BG,
+            if key in _sections:
+                _section(_sections[key])
+            _name, _, _hint = label.partition(" - ")
+            _fl = tk.Label(win, text=_name, bg=BG, fg=FG, font=self._f(), anchor="w", justify="left")
+            _fl.pack(anchor="w", fill="x", padx=20, pady=(10, 0))
+            _lbls = [_fl]
+            if _hint:
+                _hl = tk.Label(win, text=_hint, bg=BG, fg=MUTED, font=self._f(-1), anchor="w", justify="left")
+                _hl.pack(anchor="w", fill="x", padx=20)
+                _lbls.append(_hl)
+            for _l in _lbls:  # 창 너비에 맞춰 줄바꿈 (가운데 정렬로 양옆이 잘리던 것)
+                _l.bind("<Configure>", lambda e, w=_l: w.config(wraplength=max(200, e.width - 4)))
+            e = tk.Entry(win, font=self._f(), bg=SURFACE, fg=FG, insertbackground=FG, relief="flat",
+                         highlightthickness=1, highlightcolor="#9d8cff", highlightbackground=BORDER,
                          show="*" if key == "proxy" else "")
-            e.insert(0, str(self.settings.get(key, ""))); e.pack(fill="x", padx=16, ipady=6)
+            e.insert(0, str(self.settings.get(key, ""))); e.pack(fill="x", padx=20, pady=(5, 0), ipady=7)
             e.bind("<FocusIn>", lambda ev, w=e: w.select_range(0, "end"))
             def _mouse_edit(ev, w=e):
                 def _clear():
@@ -3743,9 +3765,9 @@ class App(tk.Tk):
                         _problem = _vcf(path)
                         if _problem:
                             messagebox.showwarning("쿠키 파일 확인", _problem, parent=self._adv_win)
-                _pick_row = tk.Frame(win, bg=BG); _pick_row.pack(fill="x", padx=16, pady=(4, 0))
-                self._btn(_pick_row, "쿠키 파일 고르기", _pick_cookie).pack(side="left")
-                self._btn(_pick_row, "비우기", lambda entry=e: (entry.delete(0, "end"), _refresh_summary())).pack(side="left", padx=(6, 0))
+                _pick_row = tk.Frame(win, bg=BG); _pick_row.pack(fill="x", padx=20, pady=(6, 0))
+                self._btn(_pick_row, "쿠키 파일 고르기", _pick_cookie, small=True).pack(side="left")
+                self._btn(_pick_row, "비우기", lambda entry=e: (entry.delete(0, "end"), _refresh_summary()), small=True).pack(side="left", padx=(6, 0))
         def _refresh_summary(*_):
             _summary.config(text="프록시: " + ("설정됨" if entries["proxy"].get().strip() else "사용 안 함")
                             + " · 쿠키 파일: " + ("설정됨" if entries["cookie_file"].get().strip() else "사용 안 함"))
@@ -3768,18 +3790,20 @@ class App(tk.Tk):
         _show_proxy = tk.BooleanVar(value=False)
         def _toggle_proxy():
             entries["proxy"].config(show="" if _show_proxy.get() else "*")
-        _cb_show_proxy = ttk.Checkbutton(win, text="프록시 주소 보이기 (오타 확인용)", variable=_show_proxy,
-                        command=_toggle_proxy)
-        _cb_show_proxy.pack(anchor="w", padx=16, pady=(6, 0))
+        _CB = lambda text, var, command=None: CheckBox(win, text, var, command, font=self._f(), fg=FG, bg=BG, box=SURFACE, accent=ACCENT)
+        _cb_show_proxy = _CB("프록시 주소 보이기 (오타 확인용)", _show_proxy, _toggle_proxy)
+        _cb_show_proxy.pack(anchor="w", padx=20, pady=(8, 0), after=entries["proxy"])
         _cb_show_proxy._fs = self.fs
         Tooltip(_cb_show_proxy, "가려진 프록시 주소를 잠시 보여 오타를 확인합니다.")
         from core import FILENAME_STYLES as _FNS
-        _fn_row = tk.Frame(win, bg=BG); _fn_row.pack(fill="x", padx=16, pady=(14, 0))
-        tk.Label(_fn_row, text="파일 이름", bg=BG, fg=FG, font=(FONT, self.fs)).pack(side="left")
-        fn_style = ttk.Combobox(_fn_row, values=list(_FNS.values()), state="readonly", width=16, font=(FONT, self.fs))
+        _section("파일")
+        _fn_row = tk.Frame(win, bg=BG); _fn_row.pack(fill="x", padx=20, pady=(10, 0))
+        tk.Label(_fn_row, text="파일 이름", bg=BG, fg=FG, font=self._f()).pack(side="left")
+        fn_style = Dropdown(_fn_row, list(_FNS.values()), font=self._f(), bg=SURFACE, fg=FG, highlightbackground=BG,
+                            menu_font=self._f(), pady=6)
         fn_style.set(_FNS.get(self.settings.get("filename_style", "title"), _FNS["title"]))
         fn_style.pack(side="left", padx=(8, 0))
-        _fn_hint = tk.Label(_fn_row, text="", bg=BG, fg=MUTED, font=(FONT, self.fs))
+        _fn_hint = tk.Label(_fn_row, text="", bg=BG, fg=MUTED, font=self._f(-1))
         _fn_hint.pack(side="left", padx=(8, 0))
         def _fn_example(_e=None):
             _k = next((k for k, v in _FNS.items() if v == fn_style.get()), "title")
@@ -3792,43 +3816,45 @@ class App(tk.Tk):
         top = tk.BooleanVar(value=self.settings.get("topmost", True))
         clip = tk.BooleanVar(value=self.settings.get("clipboard_watch", True))
         _adv_checks = []
-        _cb_thumb = ttk.Checkbutton(win, text="썸네일 같이 저장", variable=thumb)
-        _cb_thumb.pack(anchor="w", padx=16, pady=(14, 2)); _adv_checks.append(
+        _cb_thumb = _CB("썸네일 같이 저장", thumb)
+        _cb_thumb.pack(anchor="w", padx=20, pady=(12, 3)); _adv_checks.append(
             (_cb_thumb, "영상 썸네일 이미지도 같이 저장합니다."))
         chap = tk.BooleanVar(value=self.settings.get("embed_chapters", False))
-        _cb_chap = ttk.Checkbutton(win, text="챕터(구간) 정보 같이 저장", variable=chap)
-        _cb_chap.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_chap = _CB("챕터(구간) 정보 같이 저장", chap)
+        _cb_chap.pack(anchor="w", padx=20, pady=3); _adv_checks.append(
             (_cb_chap, "챕터(구간) 정보를 파일에 넣어 플레이어에서 구간 이동을 쓸 수 있게 합니다."))
-        _cb_top = ttk.Checkbutton(win, text="항상 위에 표시", variable=top)
-        _cb_top.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_top = _CB("항상 위에 표시", top)
+        _section("동작")
+        _cb_top.pack(anchor="w", padx=20, pady=(10, 3)); _adv_checks.append(
             (_cb_top, "다른 창보다 항상 위에 표시합니다."))
-        _cb_clip = ttk.Checkbutton(win, text="복사한 URL 자동 가져오기", variable=clip)
-        _cb_clip.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_clip = _CB("복사한 URL 자동 가져오기", clip)
+        _cb_clip.pack(anchor="w", padx=20, pady=3); _adv_checks.append(
             (_cb_clip, "영상 주소를 복사하면 주소 칸에 자동으로 가져옵니다."))
         autop = tk.BooleanVar(value=self.settings.get("auto_preview", True))
-        _cb_autop = ttk.Checkbutton(win, text="주소를 넣으면 자동으로 영상 정보 확인", variable=autop)
-        _cb_autop.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_autop = _CB("주소를 넣으면 자동으로 영상 정보 확인", autop)
+        _cb_autop.pack(anchor="w", padx=20, pady=3); _adv_checks.append(
             (_cb_autop, "붙여넣으면 제목·썸네일·화질별 용량을 바로 보여 줍니다. 받는 중일 때는 하지 않습니다."))
         recf = tk.BooleanVar(value=self.settings.get("record_fallback", True))
-        _cb_recf = ttk.Checkbutton(win, text="주소를 숨긴 영상은 재생하면서 받기 (재생 녹화)", variable=recf)
-        _cb_recf.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_recf = _CB("주소를 숨긴 영상은 재생하면서 받기 (재생 녹화)", recf)
+        _sec_find = _section("사이트에서 찾기")
+        _cb_recf.pack(anchor="w", padx=20, pady=(10, 3)); _adv_checks.append(
             (_cb_recf, "영상 주소를 찾을 수 없거나 받을 수 없는 사이트에서, 화면 없는 브라우저로 영상을 최대 16배속으로 "
                        "재생하며 플레이어가 받는 데이터를 그대로 저장합니다. DRM 보호 영상은 받지 않습니다."))
         autof = tk.BooleanVar(value=self.settings.get("auto_find", True))
-        _cb_autof = ttk.Checkbutton(win, text="받기에 실패하면 사이트에서 영상 자동으로 찾기", variable=autof)
-        _cb_autof.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_autof = _CB("받기에 실패하면 사이트에서 영상 자동으로 찾기", autof)
+        _cb_autof.pack(anchor="w", padx=20, pady=3); _adv_checks.append(
             (_cb_autof, "주소로 바로 받지 못하면 [사이트에서 영상 찾기]와 같은 방법으로 페이지 속 영상을 찾아 대표 영상을 받습니다."))
         opend = tk.BooleanVar(value=self.open_done.get())
-        _cb_opend = ttk.Checkbutton(win, text="다 받으면 저장 폴더 열기", variable=opend)
-        _cb_opend.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_opend = _CB("다 받으면 저장 폴더 열기", opend)
+        _cb_opend.pack(anchor="w", padx=20, pady=3, before=_sec_find); _adv_checks.append(
             (_cb_opend, "대기열을 모두 받으면 저장 폴더를 엽니다."))
         large = tk.BooleanVar(value=self.large_font.get())
-        _cb_large2 = ttk.Checkbutton(win, text="큰 글씨 (다시 시작하면 적용)", variable=large)
-        _cb_large2.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_large2 = _CB("큰 글씨 (다시 시작하면 적용)", large)
+        _cb_large2.pack(anchor="w", padx=20, pady=3, before=_sec_find); _adv_checks.append(
             (_cb_large2, "글자를 크게 합니다. 프로그램을 다시 시작하면 적용됩니다."))
         ytu = tk.BooleanVar(value=self.settings.get("ytdlp_auto_update", True))
-        _cb_ytu = ttk.Checkbutton(win, text="yt-dlp 자동 업데이트 (하루 한 번 확인)", variable=ytu)
-        _cb_ytu.pack(anchor="w", padx=16, pady=2); _adv_checks.append(
+        _cb_ytu = _CB("yt-dlp 자동 업데이트 (하루 한 번 확인)", ytu)
+        _cb_ytu.pack(anchor="w", padx=20, pady=3, before=_sec_find); _adv_checks.append(
             (_cb_ytu, "사이트가 바뀌어 안 받아질 때 고쳐진 yt-dlp를 공식 릴리스에서 받아 둡니다. 다음 실행부터 적용됩니다."))
         for _w, _t in _adv_checks:
             _w._fs = self.fs; Tooltip(_w, _t)
@@ -3930,6 +3956,8 @@ class App(tk.Tk):
         self._adv_win.bind("<FocusIn>", _adv_focus_visible, add="+")  # bind_all은 열 때마다 누적됨
         # Enter로 의도치 않게 저장되지 않게: 저장 버튼을 눌러야 저장됨 (55회차)
         next(iter(entries.values())).focus_set()
+        # 창이 배치되기 전 포커스 스크롤로 맨 위 제목이 가려지지 않게 처음엔 맨 위부터
+        self._adv_win.after(80, lambda: _canvas.winfo_exists() and _canvas.yview_moveto(0))
 
     @staticmethod
     def _validate_advanced(values):
