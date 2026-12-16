@@ -3015,7 +3015,7 @@ class TestRound57Residual(unittest.TestCase):
         cur = core.load_settings()
         self.assertEqual(cur["quality"], "480p")
         self.assertEqual(cur["proxy"], "http://127.0.0.1:8080")
-        self.assertEqual(cur["out_dir"], "/tmp/keep-me")
+        self.assertEqual(cur["out_dir"], _os_env.path.abspath("/tmp/keep-me"))
         self.assertEqual(cur["speed_limit_kbps"], 1234)
 
 
