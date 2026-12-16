@@ -1211,6 +1211,8 @@ class App(tk.Tk):
         h.add_command(label="처음 안내 다시 보기", command=self._welcome)
         h.add_command(label="사이트 검증 실행 (실기 진단)", command=self._run_diagnostics)
         h.add_command(label="앱 업데이트 확인", command=self._check_app_update)
+        if self._portable_exe():
+            h.add_command(label="설치형으로 바꾸기 (빠른 시작·바로가기)…", command=self._switch_to_installer)
         h.add_command(label="yt-dlp 업데이트 확인", command=lambda: self._update_ytdlp(manual=True))
         h.add_command(label="실패 기록 폴더 열기", command=self._open_failure_dir)
         h.add_command(label="ffmpeg 받기", command=lambda: self._ffmpeg_first_run(manual=True))
@@ -1278,10 +1280,18 @@ class App(tk.Tk):
                     self.status.config(text="새 버전을 내려받는 중입니다...")
                     def dl():
                         try:
-                            path = updater.download_update(
-                                manifest, allow_local=updater._is_local_source(source))
                             import sys as _sys
-                            if getattr(_sys, "frozen", False) and os.name == "nt":
+                            # 설치형(설치 프로그램으로 설치한 앱)은 새 설치 프로그램을 조용히 실행해 업데이트 (v2.5)
+                            via_setup = bool(os.name == "nt" and updater.is_installed() and manifest.get("installer"))
+                            path = updater.download_update(
+                                manifest, allow_local=updater._is_local_source(source), installer=via_setup)
+                            if via_setup:
+                                updater.schedule_installer(path, silent=True)
+                                updater.clear_pending()
+                                self.after(0, lambda: (messagebox.showinfo(
+                                    "앱 업데이트", "새 버전을 준비했습니다. 프로그램을 종료하면 설치한 뒤 다시 실행됩니다."),
+                                    self._close()))
+                            elif getattr(_sys, "frozen", False) and os.name == "nt":
                                 updater.schedule_windows_replace(path)
                                 updater.clear_pending()
                                 self.after(0, lambda: (messagebox.showinfo(
@@ -1303,6 +1313,45 @@ class App(tk.Tk):
                 self._update_busy = False
         threading.Thread(target=work, daemon=True).start()
 
+
+    @staticmethod
+    def _portable_exe():
+        """설치 없이 쓰는 단일 exe인지 (윈도우 exe 빌드본 중 설치 프로그램으로 설치하지 않은 것)."""
+        try:
+            import updater as _upd
+            return bool(getattr(sys, "frozen", False) and os.name == "nt" and not _upd.is_installed())
+        except Exception:
+            return False
+
+    def _switch_to_installer(self):
+        """휴대용 exe → 설치형: 최신 설치 프로그램을 받아(해시 검증) 실행하고 이 창은 닫는다.
+        설치형은 실행할 때 파일을 풀지 않아 바로 뜨고, 시작 메뉴·바탕화면 바로가기와 제거가 생긴다.
+        설정·기록·대기열(사용자 폴더)은 그대로 이어서 쓴다."""
+        source = str(self.settings.get("update_manifest_url") or "").strip() or _default_manifest_url()
+        if not source:
+            messagebox.showinfo("설치형으로 바꾸기", "업데이트 주소가 없어 설치 프로그램을 찾을 수 없습니다."); return
+        if not messagebox.askyesno("설치형으로 바꾸기",
+                "설치 프로그램을 받아 실행합니다.\n\n"
+                "· 실행할 때 파일을 풀지 않아 창이 바로 뜹니다.\n"
+                "· 시작 메뉴·바탕화면 바로가기와 '앱 제거'가 생깁니다.\n"
+                "· 설정·기록·대기열은 그대로 이어집니다.\n\n"
+                "설치 프로그램이 열리면 이 창은 닫힙니다. 설치가 끝나면 지금 쓰는 exe 파일은 지워도 됩니다.\n계속할까요?"):
+            return
+        self.status.config(text="설치 프로그램을 받는 중입니다...")
+        def work():
+            try:
+                import updater
+                manifest = updater.fetch_manifest(source)
+                if not manifest.get("installer"):
+                    raise updater.UpdateError("최신 릴리스에 설치 프로그램이 없습니다. 잠시 뒤 다시 시도하세요.")
+                path = updater.download_update(manifest, allow_local=updater._is_local_source(source), installer=True)
+                updater.schedule_installer(path, silent=False)
+                updater.clear_pending()
+                self.after(0, self._close)
+            except Exception as e:
+                self.after(0, lambda e=e: (self.status.config(text="설치 프로그램을 받지 못했습니다."),
+                                           messagebox.showwarning("설치형으로 바꾸기", str(e))))
+        threading.Thread(target=work, daemon=True).start()
 
     def _ffmpeg_first_run(self, manual=False):
         """윈도우에서 ffmpeg가 없으면 처음 한 번만 받는다(exe가 가볍게 뜨도록 exe에 넣지 않음)."""

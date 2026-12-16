@@ -54,7 +54,26 @@ def parse_manifest(data) -> dict:
     size = data.get("size")
     if size is not None and (type(size) is not int or not (0 < size <= MAX_UPDATE_BYTES)):
         raise UpdateError("업데이트 정보의 파일 크기가 올바르지 않습니다.")
-    return {"version": version, "url": url, "sha256": sha, "notes": notes, "size": size}
+    out = {"version": version, "url": url, "sha256": sha, "notes": notes, "size": size}
+    inst = data.get("installer")
+    if isinstance(inst, dict):  # v2.5: 설치형 앱용 설치 프로그램 (없거나 이상하면 무시하고 단일 exe로)
+        try:
+            iu = str(inst.get("url") or "").strip()
+            ih = str(inst.get("sha256") or "").strip().lower()
+            isz = inst.get("size")
+            if (iu and len(iu) <= 2048 and not any(c.isspace() for c in iu) and re.fullmatch(r"[0-9a-f]{64}", ih)
+                    and (isz is None or (type(isz) is int and 0 < isz <= MAX_UPDATE_BYTES))):
+                out["installer"] = {"version": version, "url": iu, "sha256": ih, "size": isz, "notes": notes}
+        except Exception:
+            pass
+    return out
+
+
+def is_installed() -> bool:
+    """설치 프로그램으로 설치한 exe인지 (설치 폴더에 install.ini가 있다). 휴대용 exe·스크립트면 False."""
+    if not getattr(sys, "frozen", False):
+        return False
+    return (Path(sys.executable).parent / "install.ini").is_file()
 
 
 def fetch_manifest(source: str, timeout=15) -> dict:
@@ -107,12 +126,18 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def download_update(manifest: dict, dest_dir=None, allow_local=False, timeout=60) -> Path:
-    """새 exe를 내려받아 해시 검증 후 pending으로 등록. 검증 실패 시 삭제하고 중단."""
+def download_update(manifest: dict, dest_dir=None, allow_local=False, timeout=60, installer=False) -> Path:
+    """새 exe(또는 installer=True면 설치 프로그램)를 내려받아 해시 검증 후 pending으로 등록.
+    검증 실패 시 삭제하고 중단."""
     manifest = parse_manifest(manifest)
+    if installer:
+        if not manifest.get("installer"):
+            raise UpdateError("이 버전에는 설치 프로그램이 없습니다.")
+        manifest = manifest["installer"]
     dest_dir = Path(dest_dir) if dest_dir else UPDATE_DIR
     dest_dir.mkdir(parents=True, exist_ok=True)
-    final = dest_dir / f"video-downloader-{manifest['version']}.exe"
+    final = dest_dir / (f"video-downloader-setup-{manifest['version']}.exe" if installer
+                        else f"video-downloader-{manifest['version']}.exe")
     part = final.with_suffix(".exe.part")
     url = manifest["url"]
     try:
@@ -244,6 +269,37 @@ def schedule_windows_replace(new_path, target=None, pid=None, dest_dir=None) -> 
     helper = dest_dir / "apply-update.bat"
     helper.write_text(windows_replace_script(new_path, target, pid or os.getpid()),
                       encoding="utf-8")
+    if os.name == "nt":
+        subprocess.Popen(["cmd", "/c", str(helper)],
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                         | getattr(subprocess, "DETACHED_PROCESS", 0),
+                         close_fds=True)
+    return helper
+
+
+def windows_installer_script(setup_path, pid, silent=True, relaunch=None) -> str:
+    """설치 프로그램으로 업데이트하는 헬퍼(bat). 앱이 끝나길 기다렸다가 설치 프로그램을 실행하고,
+    조용히 설치한 경우에는 끝난 뒤 앱을 다시 켠다."""
+    def q(p):
+        return '"' + str(p).replace("%", "%%").replace('"', "") + '"'
+    args = " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCANCEL" if silent else ""
+    lines = ["@echo off", "chcp 65001 >nul", f"set PID={int(pid)}", ":wait",
+             'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
+             "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)",
+             f"start \"\" /wait {q(setup_path)}{args}"]
+    if silent and relaunch:
+        lines.append(f"start \"\" {q(relaunch)}")
+    lines += [f"del /f /q {q(setup_path)} >nul 2>nul", 'del "%~f0"', ""]
+    return "\r\n".join(lines)
+
+
+def schedule_installer(setup_path, silent=True, pid=None, dest_dir=None) -> Path:
+    """설치 프로그램 헬퍼를 분리 실행한다. 호출 쪽은 곧바로 종료해야 한다."""
+    dest_dir = Path(dest_dir) if dest_dir else UPDATE_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    helper = dest_dir / "run-installer.bat"
+    relaunch = Path(sys.executable) if (silent and getattr(sys, "frozen", False)) else None
+    helper.write_text(windows_installer_script(setup_path, pid or os.getpid(), silent, relaunch), encoding="utf-8")
     if os.name == "nt":
         subprocess.Popen(["cmd", "/c", str(helper)],
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)

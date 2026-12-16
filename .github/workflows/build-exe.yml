@@ -49,9 +49,15 @@ jobs:
         env:
           VD_NO_SNIFF: "1"
         run: python -m unittest tests -v
-      - name: exe 빌드 (ffmpeg는 처음 실행 때 받음)
+      - name: Inno Setup 준비 (설치 프로그램 만들기용)
         if: steps.ver.outputs.build == 'true'
-        run: python build_exe.py
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+      - name: exe·설치 프로그램 빌드 (ffmpeg는 처음 실행 때 받음)
+        if: steps.ver.outputs.build == 'true'
+        run: python build_exe.py --installer
       - name: 산출물 업로드
         if: steps.ver.outputs.build == 'true'
         uses: actions/upload-artifact@v4
@@ -61,6 +67,7 @@ jobs:
           retention-days: 30
           path: |
             dist/video-downloader.exe
+            dist/video-downloader-setup.exe
             dist/update-manifest.json
       - name: 릴리스 만들기
         if: steps.ver.outputs.build == 'true' && github.event_name != 'workflow_dispatch'
@@ -71,6 +78,7 @@ jobs:
           name: v${{ steps.ver.outputs.version }}
           make_latest: true
           files: |
+            dist/video-downloader-setup.exe
             dist/video-downloader.exe
             dist/update-manifest.json
           generate_release_notes: true

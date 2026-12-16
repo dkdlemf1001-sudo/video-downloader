@@ -150,6 +150,10 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             n = -1
         if n < 0 or n > MAX_BODY:
+            if 0 < n <= 4 * MAX_BODY:  # 읽고 버린 뒤 답한다: 안 읽고 닫으면 윈도우는 연결을 끊어 답을 못 받는다
+                with __import__("contextlib").suppress(Exception):
+                    self.rfile.read(n)
+            self.close_connection = True
             self._send(413, {"error": "too large"}); return
         if "json" not in (self.headers.get("Content-Type") or ""):
             self._send(415, {"error": "json only"}); return

@@ -5713,13 +5713,18 @@ def _history_content_hash(items):
         return None
 def add_history(title, url, ok) -> bool:
     """기록 추가. 성공하면 True (락 경합으로 버려지면 False)."""
-    with _HISTORY_LOCK, _file_lock("history.lock", timeout=2.0) as locked:
+    with _HISTORY_LOCK, _file_lock("history.lock", timeout=6.0) as locked:
         if not locked:
             log("기록 저장 실패: 다른 프로그램이 기록을 쓰고 있습니다.", level="WARN")
             return False  # 무락으로 쓰면 다른 프로세스 기록을 덮을 수 있다
         try:
             _ensure_app_dir()
             items, state = _read_history_file()
+            for _ in range(8):  # 윈도우: 방금 교체된 파일을 백신이 잠깐 잡고 있으면 읽기가 막힌다 → 잠깐 뒤 다시
+                if state != "transient":
+                    break
+                time.sleep(0.1)
+                items, state = _read_history_file()
             if state == "transient":
                 return False  # 일시 잠금: 기존 기록을 덮지 않고 이번 항목만 포기
             if state == "corrupt":

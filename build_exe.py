@@ -1,9 +1,14 @@
-"""윈도우 exe 빌드 파이프라인 (onefile).
+"""윈도우 exe 빌드 파이프라인 (onefile + 설치 프로그램).
 
 윈도우에서 `python build_exe.py` 한 번이면:
 1. yt-dlp/Pillow/PyInstaller 설치
-2. PyInstaller onefile로 exe 생성 (약 30MB)
+2. PyInstaller onefile로 exe 생성 (약 30MB, 설치 없이 바로 쓰는 휴대용)
 3. 업데이트 매니페스트(update-manifest.json) 생성 (sha256 포함)
+
+`--installer`를 붙이면 추가로 (v2.5):
+4. PyInstaller onedir(폴더형)로 한 번 더 빌드 - 실행할 때 풀 필요가 없어 바로 뜬다
+5. Inno Setup(ISCC)으로 설치 프로그램 video-downloader-setup.exe 생성 (installer.iss)
+6. 매니페스트에 "installer" 항목(주소·sha256·크기) 추가 - 설치형 앱은 이걸로 업데이트한다
 
 ffmpeg(약 280MB)는 기본으로 넣지 않는다(v2.3.2): onefile은 실행할 때마다 안에 든 파일을 전부
 임시 폴더에 풀기 때문에 ffmpeg를 넣으면 창이 수십 초 늦게 뜬다. 대신 프로그램이 처음 실행 때
@@ -109,6 +114,62 @@ def fetch_ffmpeg() -> Path:
 
 
 RELEASE_ASSET = "video-downloader.exe"
+SETUP_ASSET = "video-downloader-setup.exe"
+
+
+def find_iscc():
+    """Inno Setup 컴파일러 위치. 없으면 None."""
+    found = shutil.which("iscc") or shutil.which("ISCC")
+    if found:
+        return found
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
+                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
+        if base:
+            c = Path(base) / "Inno Setup 6" / "ISCC.exe"
+            if c.is_file():
+                return str(c)
+    return None
+
+
+def pyinstaller_args(mode, vendor=None):
+    """PyInstaller 명령. mode: onefile(휴대용 exe 하나) / onedir(설치 프로그램용 폴더)."""
+    sep = ";"  # 윈도우 add-data 구분자
+    out = ["--distpath", str(ROOT / "dist" / "onedir"), "--workpath", str(ROOT / "build" / "onedir")] \
+        if mode == "onedir" else []
+    return [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", f"--{mode}", *out,
+            "--windowed", "--name", EXE_NAME, "--icon", str(ROOT / "icon.ico"),
+            "--add-data", f"{ROOT / 'icon.png'}{sep}.",
+            *(["--add-binary", f"{vendor / 'ffmpeg.exe'}{sep}.",
+               "--add-binary", f"{vendor / 'ffprobe.exe'}{sep}.",
+               "--add-data", f"{vendor / 'LICENSE.txt'}{sep}ffmpeg-license",
+               "--add-data", f"{vendor / 'FFMPEG-NOTICE.txt'}{sep}ffmpeg-license"] if vendor else []),
+            "--add-data", f"{ROOT / 'LICENSES.md'}{sep}.",
+            "--add-data", f"{ROOT / 'fonts'}{sep}fonts",  # Pretendard (OFL) - 프로그램 안에서만 등록
+            "--add-data", f"{ROOT / 'browser-extension'}{sep}browser-extension",  # 크롬·엣지 확장 (설치 안내 창에서 복사)
+            "--collect-submodules", "yt_dlp", "--collect-submodules", "PIL",
+            "--hidden-import", "updater", "--hidden-import", "diagnostics",
+            "--hidden-import", "fastdl", "--hidden-import", "sniff", "--hidden-import", "mserec",
+            "--hidden-import", "ffmpeg_fetch", "--hidden-import", "widgets", "--hidden-import", "bridge",
+            "--hidden-import", "ytdlp_update", "--hidden-import", "_build_info",
+            "--version-file", str(ROOT / "version_info.txt"),
+            str(ROOT / "gui.py")]
+
+
+def build_installer(version, vendor=None):
+    """onedir 빌드 + Inno Setup → dist/video-downloader-setup.exe. 반환: 설치 파일 경로."""
+    subprocess.check_call(pyinstaller_args("onedir", vendor), cwd=ROOT)
+    src = ROOT / "dist" / "onedir" / EXE_NAME
+    if not (src / f"{EXE_NAME}.exe").is_file():
+        raise SystemExit("폴더형 빌드 실패: dist/onedir를 확인하세요.")
+    iscc = find_iscc()
+    if not iscc:
+        raise SystemExit("Inno Setup(ISCC.exe)을 찾지 못했습니다. https://jrsoftware.org/isdl.php 에서 설치하세요.")
+    subprocess.check_call([iscc, f"/DAppVersion={version}", f"/DSourceDir={src}", str(ROOT / "installer.iss")],
+                          cwd=ROOT)
+    setup = ROOT / "dist" / SETUP_ASSET
+    if not setup.is_file() or setup.stat().st_size < 5 * 1024 * 1024:
+        raise SystemExit("설치 프로그램 생성 실패: dist/video-downloader-setup.exe가 없습니다.")
+    return setup
 
 
 def write_build_info():
@@ -144,24 +205,7 @@ def main():
     subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade",
                            "yt-dlp>=2025.01.01", "pyinstaller>=6,<7", "pillow>=10", "mutagen>=1.47"])
     write_build_info()
-    sep = ";"  # 윈도우 add-data 구분자
-    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
-           "--windowed", "--name", EXE_NAME, "--icon", str(ROOT / "icon.ico"),
-           "--add-data", f"{ROOT / 'icon.png'}{sep}.",
-           *(["--add-binary", f"{vendor / 'ffmpeg.exe'}{sep}.",
-              "--add-binary", f"{vendor / 'ffprobe.exe'}{sep}.",
-              "--add-data", f"{vendor / 'LICENSE.txt'}{sep}ffmpeg-license",
-              "--add-data", f"{vendor / 'FFMPEG-NOTICE.txt'}{sep}ffmpeg-license"] if with_ff else []),
-           "--add-data", f"{ROOT / 'LICENSES.md'}{sep}.",
-           "--add-data", f"{ROOT / 'fonts'}{sep}fonts",  # Pretendard (OFL) - 프로그램 안에서만 등록
-           "--add-data", f"{ROOT / 'browser-extension'}{sep}browser-extension",  # 크롬·엣지 확장 (설치 안내 창에서 복사)
-           "--collect-submodules", "yt_dlp", "--collect-submodules", "PIL",
-           "--hidden-import", "updater", "--hidden-import", "diagnostics",
-           "--hidden-import", "fastdl", "--hidden-import", "sniff", "--hidden-import", "mserec", "--hidden-import", "ffmpeg_fetch", "--hidden-import", "widgets", "--hidden-import", "bridge",
-           "--hidden-import", "ytdlp_update", "--hidden-import", "_build_info",
-           "--version-file", str(ROOT / "version_info.txt"),
-           str(ROOT / "gui.py")]
-    subprocess.check_call(cmd, cwd=ROOT)
+    subprocess.check_call(pyinstaller_args("onefile", vendor), cwd=ROOT)
     exe = ROOT / "dist" / f"{EXE_NAME}.exe"
     if not exe.is_file():
         raise SystemExit("exe 생성 실패: dist 폴더를 확인하세요.")
@@ -176,6 +220,14 @@ def main():
                 "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
                 "size": exe.stat().st_size,
                 "notes": f"v{core.VERSION} 릴리스"}
+    if "--installer" in sys.argv:
+        setup = build_installer(core.VERSION, vendor)
+        manifest["installer"] = {
+            "url": (f"https://github.com/{repo}/releases/download/v{core.VERSION}/{SETUP_ASSET}"
+                    if repo else f"https://example.com/releases/{SETUP_ASSET}"),
+            "sha256": hashlib.sha256(setup.read_bytes()).hexdigest(),
+            "size": setup.stat().st_size}
+        print(f"설치 프로그램: {setup} ({setup.stat().st_size:,} bytes)")
     (ROOT / "dist" / "update-manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n완료: {exe} ({exe.stat().st_size:,} bytes)")

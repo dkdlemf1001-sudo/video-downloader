@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 OUT = ROOT.parent.parent / "your_files" / "video-downloader-final.zip"
-FILES = ["core.py","gui.py","downloader.py","updater.py","diagnostics.py","fastdl.py","sniff.py","mserec.py","ffmpeg_fetch.py","widgets.py","bridge.py","ytdlp_update.py","build_exe.py","tests.py","README.md","PRODUCT_SPEC.md","WINDOWS_CHECKLIST.md","SUMMARY.md","PROGRESS.md",
+FILES = ["core.py","gui.py","downloader.py","updater.py","diagnostics.py","fastdl.py","sniff.py","mserec.py","ffmpeg_fetch.py","widgets.py","bridge.py","installer.iss","ytdlp_update.py","build_exe.py","tests.py","README.md","PRODUCT_SPEC.md","WINDOWS_CHECKLIST.md","SUMMARY.md","PROGRESS.md",
          "DECISIONS.md","KNOWN_ISSUES.md","CHANGELOG.md","LICENSES.md","screenshot.png",
          "icon.ico","icon.png","version_info.txt","package.py",
          "로더실행.bat","실행.bat","ffmpeg설치.bat","exe빌드.bat",

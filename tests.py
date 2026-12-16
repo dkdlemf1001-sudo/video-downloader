@@ -6569,5 +6569,126 @@ class TestV25AppBridgeLifecycle(unittest.TestCase):
             s2.close()
 
 
+class TestV26Installer(unittest.TestCase):
+    """2.5: 설치형 배포 - 설치 프로그램 매니페스트, 조용한 설치 업데이트, 설치형 판별, Inno 스크립트 일관성."""
+    def _m(self, **inst):
+        base = {"version": "2.6.0", "url": "https://e.example/v.exe", "sha256": "a" * 64, "size": 10}
+        if inst is not None:
+            base["installer"] = {"url": "https://e.example/setup.exe", "sha256": "b" * 64, "size": 20, **inst}
+        return base
+
+    def test_manifest_installer_entry(self):
+        import updater
+        m = updater.parse_manifest(self._m())
+        self.assertEqual(m["installer"]["url"], "https://e.example/setup.exe")
+        self.assertEqual(m["installer"]["version"], "2.6.0")
+        for bad in ({"sha256": "zz"}, {"url": "https://e.example/a b.exe"}, {"size": -1}, {"size": "20"}, {"url": ""}):
+            self.assertNotIn("installer", updater.parse_manifest(self._m(**bad)), bad)  # 이상하면 단일 exe로
+        no = self._m(); no.pop("installer")
+        self.assertNotIn("installer", updater.parse_manifest(no))
+        no["installer"] = "x"
+        self.assertNotIn("installer", updater.parse_manifest(no))
+
+    def test_download_installer_verifies_hash(self):
+        import updater, hashlib
+        d = Path(tempfile.mkdtemp())
+        setup = d / "src-setup.exe"; setup.write_bytes(b"MZ" + b"x" * 100)
+        good = hashlib.sha256(setup.read_bytes()).hexdigest()
+        m = {"version": "2.6.0", "url": str(d / "nope.exe"), "sha256": "a" * 64,
+             "installer": {"url": str(setup), "sha256": good, "size": setup.stat().st_size}}
+        out = updater.download_update(m, dest_dir=d / "upd", allow_local=True, installer=True)
+        self.assertEqual(out.name, "video-downloader-setup-2.6.0.exe")
+        self.assertEqual(out.read_bytes(), setup.read_bytes())
+        m["installer"]["sha256"] = "c" * 64
+        with self.assertRaises(updater.UpdateError):
+            updater.download_update(m, dest_dir=d / "upd2", allow_local=True, installer=True)
+        self.assertEqual(list((d / "upd2").glob("*.exe")), [])
+        m.pop("installer")
+        with self.assertRaises(updater.UpdateError):
+            updater.download_update(m, dest_dir=d / "upd3", allow_local=True, installer=True)
+
+    def test_installer_helper_script(self):
+        import updater
+        s = updater.windows_installer_script(r"C:\U\upd\setup 100%.exe", 4242, silent=True, relaunch=r"C:\P\app.exe")
+        self.assertIn("set PID=4242", s)
+        self.assertIn('start "" /wait "C:\\U\\upd\\setup 100%%.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART', s)
+        self.assertIn('start "" "C:\\P\\app.exe"', s)  # 조용히 설치한 뒤 다시 켠다
+        self.assertLess(s.index("/VERYSILENT"), s.index('start "" "C:\\P\\app.exe"'))
+        s2 = updater.windows_installer_script(r"C:\U\setup.exe", 1, silent=False, relaunch=r"C:\P\app.exe")
+        self.assertNotIn("/VERYSILENT", s2); self.assertNotIn("app.exe", s2)  # 설치 화면을 보여 주고, 켜기는 설치 프로그램이
+        self.assertIn("\r\n", s2)
+        d = Path(tempfile.mkdtemp())
+        h = updater.schedule_installer(d / "setup.exe", silent=False, pid=7, dest_dir=d)
+        self.assertTrue(h.is_file() and "set PID=7" in h.read_text(encoding="utf-8"))
+
+    def test_is_installed(self):
+        import updater, sys as _sys
+        from unittest import mock
+        self.assertFalse(updater.is_installed())  # 스크립트 실행
+        d = Path(tempfile.mkdtemp())
+        exe = d / "영상다운로드로더.exe"; exe.write_bytes(b"MZ")
+        with mock.patch.object(_sys, "frozen", True, create=True), mock.patch.object(_sys, "executable", str(exe)):
+            self.assertFalse(updater.is_installed())  # 휴대용 exe
+            (d / "install.ini").write_text("[install]\ntype=setup\n", encoding="utf-8")
+            self.assertTrue(updater.is_installed())
+
+    def test_inno_script_matches_code(self):
+        import build_exe, bridge
+        raw = Path("installer.iss").read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "Inno Setup이 한글을 읽으려면 UTF-8 BOM")
+        iss = raw.decode("utf-8-sig")
+        self.assertIn("PrivilegesRequired=lowest", iss)  # 관리자 권한 없이
+        self.assertIn(f"OutputBaseFilename={Path(build_exe.SETUP_ASSET).stem}", iss)
+        self.assertIn(f'#define AppExe "{build_exe.EXE_NAME}.exe"', iss)
+        self.assertIn('Filename: "{app}\\install.ini"', iss)  # updater.is_installed가 보는 표시
+        self.assertIn(f'Subkey: "Software\\Classes\\{bridge.PROTOCOL}', iss)
+        self.assertIn("AppId={{B6C4E7E2-8F0B-4C55-9B33-5A1E2F0C9D41}", iss)  # 바뀌면 업데이트가 새 프로그램으로 깔린다
+        self.assertIn("skipifsilent", iss)
+
+    def test_build_commands(self):
+        import build_exe
+        one = build_exe.pyinstaller_args("onefile")
+        dirm = build_exe.pyinstaller_args("onedir")
+        self.assertIn("--onefile", one); self.assertNotIn("--distpath", one)
+        self.assertIn("--onedir", dirm); self.assertIn("--distpath", dirm)
+        for args in (one, dirm):
+            joined = " ".join(args)
+            for need in ("bridge", "widgets", "browser-extension", "fonts", "ffmpeg_fetch"):
+                self.assertIn(need, joined, need)
+        if os.name != "nt" and not shutil.which("iscc"):
+            self.assertIsNone(build_exe.find_iscc())
+
+    def test_portable_menu_item(self):
+        from unittest import mock
+        try:
+            import tkinter as tk
+            tk.Tk().destroy()
+        except Exception as e:
+            self.skipTest(f"화면 없음: {e}")
+        import gui
+        home = tempfile.mkdtemp()
+        p = mock.patch.object(core, "SETTINGS_FILE", Path(home) / "settings.json"); p.start(); self.addCleanup(p.stop)
+        for meth in ("_welcome", "_ffmpeg_first_run", "_startup_update_checks", "_restore_queue"):
+            p = mock.patch.object(gui.App, meth, lambda self, *a, **k: None); p.start(); self.addCleanup(p.stop)
+        def labels(app):
+            mb = app.nametowidget(app.cget("menu"))
+            out = []
+            for i in range(mb.index("end") + 1):
+                if mb.type(i) != "cascade":
+                    continue
+                sub = app.nametowidget(mb.entrycget(i, "menu"))
+                out += [sub.entrycget(j, "label") for j in range(sub.index("end") + 1) if sub.type(j) == "command"]
+            return out
+        for portable in (False, True):
+            with mock.patch.object(gui.App, "_portable_exe", staticmethod(lambda p=portable: p)):
+                app = gui.App(); app.withdraw()
+                try:
+                    has = any("설치형으로 바꾸기" in l for l in labels(app))
+                    self.assertEqual(has, portable)
+                    self.assertTrue(any("브라우저 연동" in l for l in labels(app)))
+                finally:
+                    app._closed = True; app.destroy()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
