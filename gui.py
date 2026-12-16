@@ -8,12 +8,63 @@ from core import (QUALITIES, VERSION, ffmpeg_hint, Cancelled, DownloadQueue, Hos
                   VIDEO_FORMATS, AUDIO_FORMATS, AUDIO_QUALITIES, job_settings_for_mode)
 from widgets import RoundButton, Dropdown, CheckBox, TabBar, Segmented, ThinBar, draw_round, load_private_fonts, pick_fonts
 
-BG, CARD, FG, MUTED, ACCENT = "#17171f", "#22222d", "#ececf3", "#a3a3b8", "#6c5ce7"  # 2.4 차분한 무채색 + 보라 포인트
-HEADER, SURFACE, BORDER = "#121219", "#2b2b38", "#33333f"
-BTN, BTN_HOVER = "#30303e", "#3a3a4a"
-CARD_ITEM = "#272733"  # 목록 판 안 카드
-STATE_COLORS = {"active": "#a99aff", "queued": "#c2c2d4", "paused": "#f9d77e", "cooldown": "#f9d77e",
-                "ok": "#7ee2a8", "partial": "#f9d77e", "failed": "#ff9b9b", "cancelled": "#c2c2d4"}
+# ---------- 테마 (2.4.2): 밝게(기본)/어둡게 × 포인트 색. 설정에서 바꾸면 바로 다시 그린다 ----------
+THEMES = {
+    "light": dict(BG="#f2f3f6", CARD="#ffffff", FG="#1c2028", MUTED="#687083", HEADER="#ffffff", SURFACE="#f1f3f7",
+                  BORDER="#e0e3ea", BTN="#eef0f4", BTN_HOVER="#e3e6ec", BTN_PRESS="#d7dbe3", BTN_DISABLED="#f4f5f8",
+                  BTN_DISABLED_FG="#a7adb9", CARD_ITEM="#ffffff", CARD_ITEM_BORDER="#e6e8ee", PLACEHOLDER="#9aa1ae",
+                  ICON_MUTED="#b9bfca", PILL_BG="#eef0f4", PILL_FG="#4f5869", TAB_HOVER="#e7e9ee", TAB_PILL="#e2e5eb",
+                  GHOST_HOVER="#f1f2f5", GHOST_PRESS="#e6e8ec", TIP_BG="#2a2e36", TIP_FG="#f5f6f8", DANGER="#d23a2f",
+                  CHECK_BORDER="#c4c9d2", DISABLED_FG="#9aa1ae", SCROLL="#d5d9e0", SCROLL_HOVER="#c3c8d1",
+                  STATE=dict(queued="#8b93a1", paused="#c98500", cooldown="#c98500", ok="#1a9b55",
+                             partial="#c98500", failed="#d93a2f", cancelled="#8b93a1")),
+    "dark": dict(BG="#17171f", CARD="#22222d", FG="#ececf3", MUTED="#a3a3b8", HEADER="#121219", SURFACE="#2b2b38",
+                 BORDER="#33333f", BTN="#30303e", BTN_HOVER="#3a3a4a", BTN_PRESS="#28283a", BTN_DISABLED="#272733",
+                 BTN_DISABLED_FG="#6e6e84", CARD_ITEM="#272733", CARD_ITEM_BORDER="#34343f", PLACEHOLDER="#8a8aa4",
+                 ICON_MUTED="#6f6f88", PILL_BG="#363646", PILL_FG="#c9c9da", TAB_HOVER="#26263a", TAB_PILL="#34344a",
+                 GHOST_HOVER="#262634", GHOST_PRESS="#1e1e2a", TIP_BG="#3a3a52", TIP_FG="#ececf3", DANGER="#ffb4b4",
+                 CHECK_BORDER="#4a4a5e", DISABLED_FG="#a8a8c0", SCROLL="#30303e", SCROLL_HOVER="#3a3a4a",
+                 STATE=dict(queued="#c2c2d4", paused="#f9d77e", cooldown="#f9d77e", ok="#7ee2a8",
+                            partial="#f9d77e", failed="#ff9b9b", cancelled="#c2c2d4")),
+}
+ACCENTS = {"blue": ("파랑", "#2f6fed"), "purple": ("보라", "#6c5ce7"), "teal": ("청록", "#0f9a8c"),
+           "orange": ("주황", "#e8710a"), "pink": ("분홍", "#d6457a")}
+THEME_NAMES = {"light": "밝게", "dark": "어둡게"}
+
+
+def _mix(a, b, t):
+    """색 a와 b를 t(0~1) 비율로 섞는다."""
+    ra, ga, ba = (int(a[i:i + 2], 16) for i in (1, 3, 5))
+    rb, gb, bb = (int(b[i:i + 2], 16) for i in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in ((ra, rb), (ga, gb), (ba, bb)))
+
+
+def apply_theme(theme="light", accent="blue"):
+    """모듈 색 이름(BG, CARD, ACCENT …)을 고른 테마로 바꾼다. 위젯은 만들 때 이 이름을 읽는다."""
+    g = globals()
+    pal = THEMES.get(theme) or THEMES["light"]
+    acc = (ACCENTS.get(accent) or ACCENTS["blue"])[1]
+    light = pal is THEMES["light"]
+    for k, v in pal.items():
+        if k != "STATE":
+            g[k] = v
+    g["THEME"] = "light" if light else "dark"
+    g["ACCENT"] = acc
+    g["ON_ACCENT"] = "#ffffff"
+    g["ACCENT_HOVER"] = _mix(acc, "#ffffff", 0.14) if not light else _mix(acc, "#000000", 0.08)
+    g["ACCENT_PRESS"] = _mix(acc, "#000000", 0.16)
+    g["ACCENT_DISABLED"] = _mix(acc, pal["BG"], 0.55)
+    # 어두운 바탕에서는 포인트 색을 밝게 띄워야 읽힌다 (진행 막대·포커스 테두리·묶음 제목)
+    g["FOCUS"] = acc if light else _mix(acc, "#ffffff", 0.35)
+    g["PROG"] = acc if light else _mix(acc, "#ffffff", 0.25)
+    g["ACCENT_TEXT"] = _mix(acc, "#000000", 0.1) if light else _mix(acc, "#ffffff", 0.45)
+    g["STATE_COLORS"] = dict(pal["STATE"], active=g["PROG"])
+    with contextlib.suppress(Exception):
+        import widgets as _w
+        _w.FOCUS = g["FOCUS"]
+
+
+apply_theme()
 FONT = "맑은 고딕"
 FONT_SEMI = None  # Pretendard SemiBold가 따로 잡히면 그 이름 (App 시작 때 정함)
 
@@ -54,7 +105,7 @@ class Tooltip:
         with contextlib.suppress(Exception):
             self.tip.attributes("-topmost", bool(self.widget.winfo_toplevel().attributes("-topmost")))
         _text = self.text() if callable(self.text) else self.text
-        tk.Label(self.tip, text=_text, bg="#3a3a52", fg=FG, font=(FONT, getattr(self.widget, "_fs", 10)),
+        tk.Label(self.tip, text=_text, bg=TIP_BG, fg=TIP_FG, font=(FONT, getattr(self.widget, "_fs", 10)),
                  padx=8, pady=4, relief="solid", borderwidth=1, wraplength=360, justify="left").pack()
         self.tip.update_idletasks()
         x = min(self.widget.winfo_rootx() + 8,
@@ -114,6 +165,7 @@ class App(tk.Tk):
                 with contextlib.suppress(Exception):
                     tkfont.nametofont(_n).configure(family=FONT)
         self.settings, self._settings_state = load_settings_with_status()
+        apply_theme(self.settings.get("theme", "light"), self.settings.get("accent", "blue"))
         self._settings_base = dict(self.settings)  # stale 덮어쓰기 방지용 기준점
         self.fs = 13 if self.settings.get("large_font") else 10  # 큰 글씨 모드
         self.title(f"영상 다운로드 로더 v{VERSION}")
@@ -150,27 +202,7 @@ class App(tk.Tk):
         self.configure(bg=BG)
         if self.settings.get("topmost"):
             self.attributes("-topmost", True)
-        style = ttk.Style(self); style.theme_use("clam")
-        style.configure("Thin.Horizontal.TProgressbar", troughcolor=SURFACE, background="#8f7ff5", thickness=6,
-                        bordercolor=HEADER, lightcolor="#8f7ff5", darkcolor="#8f7ff5")
-        style.configure("Vertical.TScrollbar", troughcolor=BG, background=BTN, bordercolor=BG, arrowcolor=MUTED,
-                        lightcolor=BTN, darkcolor=BTN, gripcount=0)
-        style.map("Vertical.TScrollbar", background=[("active", BTN_HOVER)])
-        style.configure("TProgressbar", troughcolor=CARD, background="#a99aff", thickness=14,  # 트랙 대비 3:1 이상 (70회차 B)
-                        bordercolor=BORDER, lightcolor="#a99aff", darkcolor="#a99aff")
-        style.configure("TCheckbutton", background=BG, foreground=FG, font=(FONT, self.fs))
-        style.configure("Card.TCheckbutton", background=CARD, foreground=FG, font=(FONT, self.fs))
-        style.map("Card.TCheckbutton", background=[("active", "#34344c")], foreground=[("disabled", "#a8a8c0")])
-        style.configure("Card.Horizontal.TProgressbar", troughcolor=SURFACE, background="#a99aff", thickness=8,
-                        bordercolor=SURFACE, lightcolor="#a99aff", darkcolor="#a99aff")
-        style.configure("Ok.Horizontal.TProgressbar", troughcolor=SURFACE, background="#7ee2a8", thickness=8)
-        self.option_add("*TCombobox*Listbox.font", (FONT, self.fs))  # 드롭다운 목록도 큰 글씨
-        self.option_add("*Menu.font", (FONT, self.fs))
-        style.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=FG, arrowcolor=FG, font=(FONT, self.fs))
-        style.map("TCombobox", fieldbackground=[("disabled", "#23233a"), ("readonly", CARD)],
-                  foreground=[("disabled", "#a8a8c0"), ("readonly", FG)],
-                  selectbackground=[("readonly", CARD)], selectforeground=[("readonly", FG)],
-                  arrowcolor=[("disabled", "#55556e")])
+        self._configure_styles()
 
         self.jobs = DownloadQueue()  # 순서 변경/개별 삭제 가능
         self.events = queue.Queue()
@@ -223,6 +255,74 @@ class App(tk.Tk):
             self.after(400, self._welcome)
 
     # ---------- 화면 ----------
+    def _rebuild_ui(self):
+        """테마를 바꾸면 창을 닫지 않고 화면만 새로 그린다. 목록·받는 중 진행·입력 중인 주소·로그는 그대로."""
+        with contextlib.suppress(Exception):
+            self.collect_settings()
+        keep = {k: getattr(self, k) for k in ("_recent", "_recent_seq", "_active_meta", "_current_job_id",
+                                                "_active_pct", "_active_text", "_card_tab") if hasattr(self, k)}
+        url, search = self._url_var.get(), self._search_var.get()
+        log_text, log_shown = self.logbox.get("1.0", "end-1c"), self._log_shown
+        status, stats, bar = self.status.cget("text"), self._footer_stats.cget("text"), self.bar["value"]
+        y = self._scroll_canvas.yview()[0]
+        for w in list(self.winfo_children()):
+            if not isinstance(w, (tk.Toplevel, tk.Menu)):
+                w.destroy()
+        self._cards, self._tab_counts, self._card_order = {}, None, ()
+        self._configure_styles()
+        self._build()
+        for k, v in keep.items():
+            setattr(self, k, v)
+        self._suppress_auto_preview = True
+        try:
+            self._url_var.set(url)
+        finally:
+            self._suppress_auto_preview = False
+        self._search_var.set(search)
+        if log_text:
+            self.logbox.insert("1.0", log_text + "\n"); self.logbox.see("end")
+        if log_shown:
+            self._toggle_log()
+        self.status.config(text=status); self._footer_stats.config(text=stats); self.bar["value"] = bar
+        self._tabbar.select(self._card_tab)
+        self._show_tab_actions()
+        self._render_cards(force=True)
+        with contextlib.suppress(Exception):
+            self._sync_cancel_btn(); self._sync_resume_btn()
+        self._scroll_ready = True
+        self.after(50, lambda: self._scroll_canvas.yview_moveto(y))
+
+    def _configure_styles(self):
+        """ttk 모양을 현재 테마 색으로 (테마를 바꾸면 다시 부른다)."""
+        style = ttk.Style(self); style.theme_use("clam")
+        style.configure("Thin.Horizontal.TProgressbar", troughcolor=SURFACE, background=PROG, thickness=6,
+                        bordercolor=HEADER, lightcolor=PROG, darkcolor=PROG)
+        style.configure("Vertical.TScrollbar", troughcolor=BG, background=SCROLL, bordercolor=BG, arrowcolor=MUTED,
+                        lightcolor=SCROLL, darkcolor=SCROLL, gripcount=0)
+        style.map("Vertical.TScrollbar", background=[("active", SCROLL_HOVER)])
+        style.configure("TProgressbar", troughcolor=CARD, background=PROG, thickness=14,  # 트랙 대비 3:1 이상 (70회차 B)
+                        bordercolor=BORDER, lightcolor=PROG, darkcolor=PROG)
+        style.configure("TCheckbutton", background=BG, foreground=FG, font=(FONT, self.fs))
+        style.configure("Card.TCheckbutton", background=CARD, foreground=FG, font=(FONT, self.fs))
+        style.map("Card.TCheckbutton", background=[("active", BTN_HOVER)], foreground=[("disabled", DISABLED_FG)])
+        style.configure("Card.Horizontal.TProgressbar", troughcolor=SURFACE, background=PROG, thickness=8,
+                        bordercolor=SURFACE, lightcolor=PROG, darkcolor=PROG)
+        style.configure("Ok.Horizontal.TProgressbar", troughcolor=SURFACE, background=STATE_COLORS["ok"], thickness=8)
+        self.option_add("*TCombobox*Listbox.font", (FONT, self.fs))  # 드롭다운 목록도 큰 글씨
+        self.option_add("*Menu.font", (FONT, self.fs))
+        style.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=FG, arrowcolor=FG, font=(FONT, self.fs))
+        style.map("TCombobox", fieldbackground=[("disabled", BTN_DISABLED), ("readonly", CARD)],
+                  foreground=[("disabled", DISABLED_FG), ("readonly", FG)],
+                  selectbackground=[("readonly", CARD)], selectforeground=[("readonly", FG)],
+                  arrowcolor=[("disabled", CHECK_BORDER)])
+
+        self.option_add("*Menu.background", CARD)
+        self.option_add("*Menu.foreground", FG)
+        self.option_add("*Menu.activeBackground", BTN_HOVER)
+        self.option_add("*Menu.activeForeground", FG)
+        self.option_add("*Menu.selectColor", ACCENT)
+        self.configure(bg=BG)
+
     def _f(self, d=0, w="normal"):
         """글꼴: d=기본 크기에서 더하고 뺄 값, w=normal/semi/bold. semi는 Pretendard SemiBold가 있으면 그것."""
         size = max(8, self.fs + d)
@@ -233,16 +333,16 @@ class App(tk.Tk):
     def _btn(self, parent, text, cmd, accent=False, ghost=None, small=False, danger=False):
         """둥근 버튼 공통 모양. accent=주 동작, ghost=배경에 녹는 도구 버튼, small=판 안 작은 버튼."""
         if accent:
-            kw = dict(bg=ACCENT, fg="white", activebackground="#7b6cf0", pressbackground="#5a4bd6",
-                      disabledbackground="#4a4475", font=self._f(0, "semi"), padx=18, pady=8)
+            kw = dict(bg=ACCENT, fg=ON_ACCENT, activebackground=ACCENT_HOVER, pressbackground=ACCENT_PRESS,
+                      disabledbackground=ACCENT_DISABLED, font=self._f(0, "semi"), padx=18, pady=8)
         elif ghost:
-            kw = dict(bg=ghost, fg=FG, activebackground="#262634", pressbackground="#1e1e2a",
+            kw = dict(bg=ghost, fg=FG, activebackground=GHOST_HOVER, pressbackground=GHOST_PRESS,
                       font=self._f(), padx=12, pady=6)
         else:
-            kw = dict(bg=BTN, fg="#ffb4b4" if danger else FG, activebackground=BTN_HOVER, pressbackground="#28283a",
-                      disabledbackground="#272733", font=self._f(-1) if small else self._f(),
+            kw = dict(bg=BTN, fg=DANGER if danger else FG, activebackground=BTN_HOVER, pressbackground=BTN_PRESS,
+                      disabledbackground=BTN_DISABLED, font=self._f(-1) if small else self._f(),
                       padx=11 if small else 14, pady=5 if small else 8)
-        b = RoundButton(parent, text, cmd, radius=7, disabledforeground="#6e6e84", **kw)
+        b = RoundButton(parent, text, cmd, radius=7, disabledforeground=BTN_DISABLED_FG, **kw)
         return b
 
     @staticmethod
@@ -310,10 +410,10 @@ class App(tk.Tk):
     def _build(self):
         F = lambda d=0, w="normal": self._f(d, w)
         # ---------- 하단 상태줄 (스크롤과 무관하게 항상 보임) ----------
-        footer = tk.Frame(self, bg=HEADER, highlightthickness=1, highlightbackground=BORDER)
+        footer = tk.Frame(self, bg=HEADER, highlightthickness=1, highlightbackground=BORDER, highlightcolor=BORDER)
         footer.pack(side="bottom", fill="x")
         self._footer = footer
-        self.bar = ThinBar(footer, track=SURFACE, fill="#8f7ff5", height=4, bg=HEADER)
+        self.bar = ThinBar(footer, track=SURFACE if THEME == "dark" else BORDER, fill=PROG, height=4, bg=HEADER)
         self.bar.pack(fill="x", padx=16, pady=(10, 8))
         _frow = tk.Frame(footer, bg=HEADER); _frow.pack(fill="x", padx=16, pady=(0, 10))
         self._footer_stats = tk.Label(_frow, text="", bg=HEADER, fg=MUTED, font=F(-1), anchor="e")
@@ -385,7 +485,7 @@ class App(tk.Tk):
         _logo = tk.Canvas(_brand, width=30, height=30, bg=HEADER, highlightthickness=0)
         _logo.pack(side="left", padx=(0, 10))
         draw_round(_logo, 0, 0, 30, 30, 8, ACCENT)
-        _logo.create_text(15, 15, text="↓", fill="white", font=F(3, "bold"))
+        _logo.create_text(15, 15, text="↓", fill=ON_ACCENT, font=F(3, "bold"))
         tk.Label(_brand, text="영상 다운로드 로더", font=F(5, "bold"), bg=HEADER, fg=FG).pack(side="left")
         self._subtitle = tk.Label(_hl, text="영상·음악을 주소 하나로 받습니다", bg=HEADER, fg=MUTED, font=F(-1),
                                   wraplength=520, justify="left")
@@ -400,7 +500,7 @@ class App(tk.Tk):
         self._header, self._header_right = header, _hr
 
         # ---------- 입력 카드 ----------
-        card = tk.Frame(root, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
+        card = tk.Frame(root, bg=CARD, highlightthickness=1, highlightbackground=BORDER, highlightcolor=BORDER)
         card.pack(fill="x", padx=16, pady=(14, 0))
         self._input_card = card
         tk.Frame(card, bg=CARD, height=12).pack(side="bottom")  # 카드 아래 여백
@@ -416,19 +516,19 @@ class App(tk.Tk):
         self._b_change = self.folder_lbl
         row = tk.Frame(card, bg=CARD); row.pack(fill="x", padx=16, pady=(12, 10))
         self._url_var = tk.StringVar()
-        _ub = tk.Frame(row, bg=SURFACE, highlightthickness=2, highlightcolor="#9d8cff", highlightbackground=BORDER)
+        _ub = tk.Frame(row, bg=SURFACE, highlightthickness=2, highlightcolor=FOCUS, highlightbackground=BORDER)
         _ub.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.url = tk.Entry(_ub, textvariable=self._url_var, font=F(2), bg=SURFACE, fg=FG,
                             insertbackground=FG, relief="flat", highlightthickness=0, bd=0)
         self.url.pack(fill="x", expand=True, ipady=9, padx=(10, 6))
-        self.url.bind("<FocusIn>", lambda e: _ub.config(highlightbackground="#9d8cff"), add="+")
+        self.url.bind("<FocusIn>", lambda e: _ub.config(highlightbackground=FOCUS), add="+")
         self.url.bind("<FocusOut>", lambda e: _ub.config(highlightbackground=BORDER), add="+")
         self.url.bind("<Return>", lambda e: None if e.state & 4 else self.add())  # Ctrl+Enter는 bind_all이 처리 (이중 추가 방지)
         self.url.bind("<KeyRelease>", lambda e: self._thumb_url_changed(), add="+")
         self.url.focus_set()
         # 빈 주소 칸 안내문 (입력값에는 들어가지 않는 겹친 라벨)
         self._url_ph = tk.Label(_ub, text="여기에 영상이나 사이트 주소를 붙여넣으세요 (여러 개 가능)",
-                                bg=SURFACE, fg="#8a8aa4", font=F(1), cursor="xterm")
+                                bg=SURFACE, fg=PLACEHOLDER, font=F(1), cursor="xterm")
         self._url_ph.bind("<Button-1>", lambda e: (self.url.focus_set(), self.url.icursor("end"), "break")[2])
         self._url_var.trace_add("write", lambda *_: (self._sync_url_placeholder(), self._auto_preview_soon()))
         self.after_idle(self._sync_url_placeholder)
@@ -462,8 +562,8 @@ class App(tk.Tk):
         g_q, self.quality = _group(ov, "화질", lambda g: _dd(g, QUALITIES))
         g_f, self.fmt = _group(ov, "형식", lambda g: _dd(g, list(VIDEO_FORMATS), {"mp4": "MP4", "webm": "WebM", "mkv": "MKV"}))
         g_c, self.cookies = _group(ov, "로그인", lambda g: _dd(g, list(self._cookie_labels.values())))
-        self._cb_play = CheckBox(ov, "재생목록 전체", self.playlist, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
-        self._cb_subs = CheckBox(ov, "자막 같이", self.subs, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
+        self._cb_play = CheckBox(ov, "재생목록 전체", self.playlist, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT, border=CHECK_BORDER)
+        self._cb_subs = CheckBox(ov, "자막 같이", self.subs, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT, border=CHECK_BORDER)
         self.quality.set(self.settings.get("quality", "최고화질"))
         self.fmt.set(self.settings.get("format") if self.settings.get("format") in VIDEO_FORMATS else "mp4")
         self.cookies.set(self._cookie_labels.get(self.settings.get("cookies", "chrome"), "Chrome"))
@@ -473,9 +573,9 @@ class App(tk.Tk):
         _aq_labels = {"320": "320kbps", "256": "256kbps", "192": "192kbps", "128": "128kbps", "best": "원본 그대로"}
         g_mf, self.mfmt = _group(om, "형식", lambda g: _dd(g, list(AUDIO_FORMATS), _mf_labels))
         g_aq, self.aq = _group(om, "음질", lambda g: _dd(g, list(AUDIO_QUALITIES), _aq_labels))
-        self._cb_play_m = CheckBox(om, "재생목록 전체", self.playlist, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
-        self._cb_cover = CheckBox(om, "앨범 커버 넣기", self.music_cover, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
-        self._cb_tags = CheckBox(om, "곡 정보(제목·가수) 넣기", self.music_tags, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT)
+        self._cb_play_m = CheckBox(om, "재생목록 전체", self.playlist, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT, border=CHECK_BORDER)
+        self._cb_cover = CheckBox(om, "앨범 커버 넣기", self.music_cover, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT, border=CHECK_BORDER)
+        self._cb_tags = CheckBox(om, "곡 정보(제목·가수) 넣기", self.music_tags, font=F(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT, border=CHECK_BORDER)
         self.mfmt.set(self.settings.get("music_format", "mp3"))
         self.aq.set(self.settings.get("audio_quality", "320"))
         self._opt_music_items = [g_mf, g_aq, g_c, self._cb_play_m, self._cb_cover, self._cb_tags]
@@ -527,10 +627,10 @@ class App(tk.Tk):
         self._card_tab = "all"
         self._tabbar = TabBar(dl_head, [("all", "전체"), ("active", "받는 중"), ("queued", "대기"),
                                         ("done", "완료"), ("failed", "실패")], self._set_card_tab,
-                              font=F(), font_sel=F(0, "semi"), panel=CARD, fg=FG, muted=MUTED, hover="#26263a",
-                              border=BORDER, accent=ACCENT, pill="#34344a", bg=BG)
+                              font=F(), font_sel=F(0, "semi"), panel=CARD, fg=FG, muted=MUTED, hover=TAB_HOVER,
+                              border=BORDER, accent=ACCENT, pill=TAB_PILL, bg=BG)
         self._tabbar.pack(side="left", anchor="s")
-        _sf = tk.Frame(root, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER)  # 좁으면 판 안으로 옮김
+        _sf = tk.Frame(root, bg=SURFACE, highlightthickness=1, highlightbackground=BORDER, highlightcolor=BORDER)  # 좁으면 판 안으로 옮김
         _sf.pack(in_=dl_head, side="right", pady=(0, 6))
         self._search_frame, self._search_wrapped = _sf, False
         tk.Label(_sf, text="⌕", bg=SURFACE, fg=MUTED, font=F(1)).pack(side="left", padx=(8, 2))
@@ -538,7 +638,7 @@ class App(tk.Tk):
         self._search = tk.Entry(_sf, textvariable=self._search_var, width=18, font=F(-1), bg=SURFACE, fg=FG,
                                 insertbackground=FG, relief="flat", highlightthickness=0, bd=0)
         self._search.pack(side="left", ipady=5, padx=(0, 8))
-        _sph = tk.Label(_sf, text="제목·주소 검색", bg=SURFACE, fg="#70708a", font=F(-1), cursor="xterm")
+        _sph = tk.Label(_sf, text="제목·주소 검색", bg=SURFACE, fg=PLACEHOLDER, font=F(-1), cursor="xterm")
         def _sync_sph(*_):
             if self._search_var.get() or self.focus_get() is self._search:
                 _sph.place_forget()
@@ -568,7 +668,7 @@ class App(tk.Tk):
         self._b_retry_all = _sb("실패 모두 다시 받기", lambda: (self._retry_failed(lambda: None), self._render_cards(force=True)))
         self._b_clear_failed = _sb("실패 목록 지우기", self._clear_failed_list)
         self._b_faillog = _sb("실패 기록 폴더", self._open_failure_dir)
-        self._b_del_done.config(fg="#ffb0b0")
+        self._b_del_done.config(fg=DANGER)
         self._acts_hint = tk.Label(panel, text="", bg=CARD, fg=MUTED, font=F(-1))
         self._tab_actions = {
             "all": ([self.resume_btn, self.cancel_btn], [self._b_clear_done]),
@@ -596,11 +696,11 @@ class App(tk.Tk):
         self._log_shown = False
         self._log_toggle = tk.Button(logrow, text="▸ 실행 로그 자세히 보기", relief="flat", bd=0, bg=BG, fg=MUTED,
                                      activebackground=BG, activeforeground=FG, cursor="hand2",
-                                     font=F(-1), highlightthickness=2, highlightcolor="#9d8cff",
+                                     font=F(-1), highlightthickness=2, highlightcolor=FOCUS,
                                      highlightbackground=BG, command=self._toggle_log)
         self._log_toggle.bind("<Return>", lambda e: (self._log_toggle.invoke(), "break")[1])
         self._log_toggle.pack(side="left")
-        self.logbox = self._text_with_scroll(root, height=8, width=60, highlightthickness=2, highlightcolor="#9d8cff", highlightbackground=BG)
+        self.logbox = self._text_with_scroll(root, height=8, width=60, highlightthickness=2, highlightcolor=FOCUS, highlightbackground=BG)
         self._readonly(self.logbox)
         self._log_anchor = logrow
         tk.Frame(root, bg=BG, height=14).pack(side="bottom")
@@ -663,7 +763,9 @@ class App(tk.Tk):
         self._show_tab_actions()
         self._apply_main_tab_order()
         self._style_tabs()
-        self.after(300, self._cards_tick)
+        if not getattr(self, "_cards_tick_on", False):  # 테마를 바꿔 다시 그려도 주기 작업은 하나만
+            self._cards_tick_on = True
+            self.after(300, self._cards_tick)
 
     # ---------- 모드(영상/음악) ----------
     def _mode(self):
@@ -1545,6 +1647,8 @@ class App(tk.Tk):
 
     def _auto_preview_soon(self):
         """주소 칸이 바뀌면 0.8초 뒤 자동 정보 확인 (붙여넣기·입력이 끝난 뒤 한 번)."""
+        if getattr(self, "_suppress_auto_preview", False):
+            return  # 테마를 바꿔 다시 그리며 주소를 되돌려 놓은 것은 새 입력이 아니다
         if getattr(self, "_auto_after", None):
             with contextlib.suppress(Exception):
                 self.after_cancel(self._auto_after)
@@ -2028,7 +2132,7 @@ class App(tk.Tk):
         settings = it.get("settings") or {}
         small = max(9, self.fs - 1)
         CB = CARD_ITEM
-        f = tk.Frame(self._list, bg=CB, highlightthickness=1, highlightbackground="#34343f")
+        f = tk.Frame(self._list, bg=CB, highlightthickness=1, highlightbackground=CARD_ITEM_BORDER, highlightcolor=CARD_ITEM_BORDER)
         tk.Frame(f, bg=color, width=3).pack(side="left", fill="y")
         tf = tk.Frame(f, bg=SURFACE, width=120, height=68)
         tf.pack_propagate(False)
@@ -2039,7 +2143,7 @@ class App(tk.Tk):
         if it.get("img") is not None:
             tk.Label(tf, image=it["img"], bg=SURFACE).pack(expand=True)
         else:
-            tk.Label(tf, text="♪" if settings.get("audio_only") else "▶", bg=SURFACE, fg="#6f6f88",
+            tk.Label(tf, text="♪" if settings.get("audio_only") else "▶", bg=SURFACE, fg=ICON_MUTED,
                      font=(FONT, 20)).pack(expand=True)
         acts = tk.Frame(f, bg=CB); acts.pack(side="right", padx=(6, 12))
         mid = tk.Frame(f, bg=CB); mid.pack(side="left", fill="both", expand=True, pady=10)
@@ -2144,7 +2248,15 @@ class App(tk.Tk):
         """제목·설명 줄바꿈 폭을 카드의 실제 남는 너비로 (오른쪽 버튼 묶음이 글자를 덮지 않게)."""
         with contextlib.suppress(Exception):
             lw = self._list.winfo_width()
-            lw = lw if lw > 1 else 700
+            if lw <= 1:  # 아직 배치 전: 너비가 잡힌 뒤 한 번 더 맞춘다
+                self._cards_fit_w = -999
+                if not getattr(self, "_refit_pending", False):
+                    self._refit_pending = True
+                    def _refit():
+                        self._refit_pending = False
+                        self._layout_options()
+                    self.after(150, _refit)
+                lw = 700
             thumb = 0 if getattr(self, "_card_compact", False) else 142
             # 묶음 Frame의 reqwidth는 배치 계산 전(카드를 막 만든 때)엔 1이라 버튼 너비를 직접 더한다
             aw = 0
@@ -2163,8 +2275,8 @@ class App(tk.Tk):
         m = tkfont.Font(font=fnt)
         w, h = m.measure(text) + 14, m.metrics("linespace") + 4
         c = tk.Canvas(parent, width=w, height=h, bg=bg, highlightthickness=0, bd=0)
-        draw_round(c, 0, 0, w, h, h // 2, "#363646")
-        c.create_text(w // 2, h // 2, text=text, font=fnt, fill="#c9c9da")
+        draw_round(c, 0, 0, w, h, h // 2, PILL_BG)
+        c.create_text(w // 2, h // 2, text=text, font=fnt, fill=PILL_FG)
         return c
 
     def _card_delete_files(self, rec):
@@ -2412,7 +2524,7 @@ class App(tk.Tk):
         lf = tk.Frame(win, bg=BG); lf.pack(fill="both", expand=True, padx=14, pady=(10, 4))
         box = tk.Listbox(lf, bg=CARD, fg=FG, relief="flat", font=(FONT, self.fs), selectmode="multiple",
                          selectbackground=ACCENT, selectforeground="white", activestyle="dotbox",
-                         exportselection=False, highlightthickness=2, highlightcolor="#9d8cff",
+                         exportselection=False, highlightthickness=2, highlightcolor=FOCUS,
                          highlightbackground=BG)
         ys = ttk.Scrollbar(lf, orient="vertical", command=box.yview)
         box.config(yscrollcommand=ys.set)
@@ -3276,7 +3388,7 @@ class App(tk.Tk):
         box = tk.Listbox(win, bg=CARD, fg=FG, relief="flat", font=(FONT, self.fs),
                          selectbackground=ACCENT, selectforeground="white", activestyle="dotbox",
                          exportselection=False,
-                         highlightthickness=2, highlightcolor="#9d8cff", highlightbackground=BG)
+                         highlightthickness=2, highlightcolor=FOCUS, highlightbackground=BG)
         win._box = box
         if getattr(self, "_context_menu_for", None):
             self._context_menu_for(box, [("주소 복사", lambda: self._copy_text(state["items"][box.curselection()[0]]["url"] if box.curselection() and box.curselection()[0] < len(state["items"]) else ""),
@@ -3543,7 +3655,7 @@ class App(tk.Tk):
         _hlbl.pack(anchor="w", padx=12, pady=(10, 0))
         row = tk.Frame(win, bg=BG); row.pack(fill="x", padx=12, pady=(2, 10))
         q = tk.Entry(row, font=(FONT, self.fs), bg=CARD, fg=FG, insertbackground=FG, relief="flat",
-                     highlightthickness=2, highlightcolor="#9d8cff", highlightbackground=BG)
+                     highlightthickness=2, highlightcolor=FOCUS, highlightbackground=BG)
         q.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8)); q.focus_set()
         if getattr(self, "_history_query", ""):
             q.insert(0, self._history_query)  # 다시 열어도 검색어 유지 (55회차)
@@ -3576,7 +3688,7 @@ class App(tk.Tk):
         box = tk.Listbox(win, bg=CARD, fg=FG, relief="flat", font=(FONT, self.fs),
                          selectbackground=ACCENT, selectforeground="white", activestyle="dotbox",
                          exportselection=False,  # 검색 칸 전체선택이 목록 선택을 지우지 않게 (69회차 B)
-                         highlightthickness=2, highlightcolor="#9d8cff", highlightbackground=BG)
+                         highlightthickness=2, highlightcolor=FOCUS, highlightbackground=BG)
         if getattr(self, "_context_menu_for", None):
             self._context_menu_for(box, [("주소 복사", lambda: self._copy_text(str(self._history_items[box.curselection()[0]].get("url", "")) if box.curselection() and box.curselection()[0] < len(self._history_items) else ""),
                 lambda: bool(box.curselection()))])
@@ -3679,20 +3791,20 @@ class App(tk.Tk):
             self._adv_win.lift(); self._adv_win.focus_set(); return
         self.collect_settings()  # 외부 변경(프록시 등) stale 값으로 되돌리지 않게 동기화
         win = tk.Toplevel(self); self._adv_win = win; win.title("설정"); self._fit(win, 560, 720, min_h=520)
-        win.configure(bg=BG); win.transient(self); win.grab_set()
-        brow = tk.Frame(win, bg=BG); brow.pack(side="bottom", pady=16)
-        _adv_feedback = tk.Label(win, text="", bg=BG, fg=MUTED, font=(FONT, self.fs),
+        win.configure(bg=CARD); win.transient(self); win.grab_set()
+        brow = tk.Frame(win, bg=CARD); brow.pack(side="bottom", pady=16)
+        _adv_feedback = tk.Label(win, text="", bg=CARD, fg=MUTED, font=(FONT, self.fs),
                                  anchor="w", wraplength=440, justify="left")
         _adv_feedback.pack(side="bottom", fill="x", padx=16)  # Enter/오류 피드백 (69회차 B)
         _adv_feedback.bind("<Configure>", lambda e: _adv_feedback.config(
             wraplength=max(200, e.width - 4)))  # 최소 창에서 오른쪽 잘림 방지 (70회차 B)
         self._adv_feedback = _adv_feedback
         # 작은 화면/큰 글씨에서 체크박스가 창 밖으로 사라지지 않게 스크롤 (55회차)
-        _canvas = tk.Canvas(win, bg=BG, highlightthickness=0)
+        _canvas = tk.Canvas(win, bg=CARD, highlightthickness=0)
         _vscroll = ttk.Scrollbar(win, orient="vertical", command=_canvas.yview)
         _canvas.configure(yscrollcommand=_vscroll.set)
         _vscroll.pack(side="right", fill="y"); _canvas.pack(side="left", fill="both", expand=True)
-        _content = tk.Frame(_canvas, bg=BG)
+        _content = tk.Frame(_canvas, bg=CARD)
         _win_id = _canvas.create_window((0, 0), window=_content, anchor="nw")
         def _sync_adv(_e=None):
             _canvas.configure(scrollregion=_canvas.bbox("all"))
@@ -3706,16 +3818,50 @@ class App(tk.Tk):
         win.bind("<Button-5>", lambda e: _canvas.yview_scroll(3, "units"))
         _canvas.configure(yscrollincrement=24)
         win = _content  # 아래 위젯들은 스크롤 영역에 배치 (버튼 행은 바깥 고정)
-        tk.Label(win, text="설정", bg=BG, fg=FG, font=self._f(5, "bold"), anchor="w").pack(fill="x", padx=20, pady=(16, 0))
-        _summary = tk.Label(win, text="", bg=BG, fg=MUTED, font=self._f(-1), anchor="w")
+        tk.Label(win, text="설정", bg=CARD, fg=FG, font=self._f(5, "bold"), anchor="w").pack(fill="x", padx=20, pady=(16, 0))
+        _summary = tk.Label(win, text="", bg=CARD, fg=MUTED, font=self._f(-1), anchor="w")
         _summary.pack(anchor="w", padx=20, pady=(2, 0))
         def _section(title):
             # 묶음 제목 + 가는 구분선 (시판 프로그램 설정 화면처럼 무엇이 어디 있는지 한눈에)
-            fr = tk.Frame(win, bg=BG); fr.pack(fill="x", padx=20, pady=(20, 2))
-            tk.Label(fr, text=title, bg=BG, fg="#b9adff", font=self._f(0, "semi"), anchor="w").pack(side="left")
+            fr = tk.Frame(win, bg=CARD); fr.pack(fill="x", padx=20, pady=(20, 2))
+            tk.Label(fr, text=title, bg=CARD, fg=ACCENT_TEXT, font=self._f(0, "semi"), anchor="w").pack(side="left")
             tk.Frame(fr, bg=BORDER, height=1).pack(side="left", fill="x", expand=True, padx=(10, 0), pady=(2, 0))
             return fr
         _sections = {"speed_limit_kbps": "받기", "proxy": "프록시·로그인", "update_manifest_url": "업데이트"}
+        # 화면: 테마와 포인트 색 (저장하면 창을 닫지 않고 바로 다시 그림)
+        _section("화면")
+        _th_row = tk.Frame(win, bg=CARD); _th_row.pack(fill="x", padx=20, pady=(10, 0))
+        tk.Label(_th_row, text="테마", bg=CARD, fg=FG, font=self._f(), width=8, anchor="w").pack(side="left")
+        theme_dd = Dropdown(_th_row, list(THEME_NAMES), labels=THEME_NAMES, font=self._f(), bg=SURFACE, fg=FG,
+                            highlightbackground=CARD, menu_font=self._f(), pady=6)
+        theme_dd.set(self.settings.get("theme", "light")); theme_dd.pack(side="left")
+        _ac_row = tk.Frame(win, bg=CARD); _ac_row.pack(fill="x", padx=20, pady=(10, 0))
+        tk.Label(_ac_row, text="포인트 색", bg=CARD, fg=FG, font=self._f(), width=8, anchor="w").pack(side="left")
+        accent_var = tk.StringVar(master=win, value=self.settings.get("accent", "blue"))
+        _chips = {}
+        def _draw_chips(*_):
+            for _k, _c in _chips.items():
+                _c.delete("all")
+                _sel = accent_var.get() == _k
+                if _sel or _c is getattr(self, "_chip_focus", None):
+                    _c.create_oval(1, 1, 31, 31, outline=ACCENTS[_k][1] if _sel else FOCUS, width=2)
+                _c.create_oval(6, 6, 26, 26, fill=ACCENTS[_k][1], outline="")
+                if _sel:
+                    _c.create_line(11, 16, 15, 20, 22, 12, fill="#ffffff", width=2, capstyle="round", joinstyle="round")
+        for _k, (_name, _col) in ACCENTS.items():
+            _c = tk.Canvas(_ac_row, width=32, height=32, bg=CARD, highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
+            _c.pack(side="left", padx=(0, 6))
+            _c.bind("<Button-1>", lambda e, k=_k: accent_var.set(k))
+            _c.bind("<space>", lambda e, k=_k: (accent_var.set(k), "break")[1])
+            _c.bind("<Return>", lambda e, k=_k: (accent_var.set(k), "break")[1])
+            _c.bind("<FocusIn>", lambda e, c=_c: (setattr(self, "_chip_focus", c), _draw_chips()))
+            _c.bind("<FocusOut>", lambda e: (setattr(self, "_chip_focus", None), _draw_chips()))
+            _c._fs = self.fs; Tooltip(_c, _name)
+            _chips[_k] = _c
+        _ac_name = tk.Label(_ac_row, text="", bg=CARD, fg=MUTED, font=self._f(-1))
+        _ac_name.pack(side="left", padx=(4, 0))
+        accent_var.trace_add("write", lambda *_: (_draw_chips(), _ac_name.config(text=ACCENTS[accent_var.get()][0])))
+        _draw_chips(); _ac_name.config(text=ACCENTS[accent_var.get()][0])
         fields = [
             ("속도 제한 KB/s (0=무제한) - 인터넷을 다른 일에도 쓸 때", "speed_limit_kbps"),
             ("동시 연결 수 (0=자동, 1=끄기, 최대 16) - 클수록 빠르지만 일부 사이트는 막을 수 있습니다", "connections"),
@@ -3729,17 +3875,17 @@ class App(tk.Tk):
             if key in _sections:
                 _section(_sections[key])
             _name, _, _hint = label.partition(" - ")
-            _fl = tk.Label(win, text=_name, bg=BG, fg=FG, font=self._f(), anchor="w", justify="left")
+            _fl = tk.Label(win, text=_name, bg=CARD, fg=FG, font=self._f(), anchor="w", justify="left")
             _fl.pack(anchor="w", fill="x", padx=20, pady=(10, 0))
             _lbls = [_fl]
             if _hint:
-                _hl = tk.Label(win, text=_hint, bg=BG, fg=MUTED, font=self._f(-1), anchor="w", justify="left")
+                _hl = tk.Label(win, text=_hint, bg=CARD, fg=MUTED, font=self._f(-1), anchor="w", justify="left")
                 _hl.pack(anchor="w", fill="x", padx=20)
                 _lbls.append(_hl)
             for _l in _lbls:  # 창 너비에 맞춰 줄바꿈 (가운데 정렬로 양옆이 잘리던 것)
                 _l.bind("<Configure>", lambda e, w=_l: w.config(wraplength=max(200, e.width - 4)))
             e = tk.Entry(win, font=self._f(), bg=SURFACE, fg=FG, insertbackground=FG, relief="flat",
-                         highlightthickness=1, highlightcolor="#9d8cff", highlightbackground=BORDER,
+                         highlightthickness=1, highlightcolor=FOCUS, highlightbackground=BORDER,
                          show="*" if key == "proxy" else "")
             e.insert(0, str(self.settings.get(key, ""))); e.pack(fill="x", padx=20, pady=(5, 0), ipady=7)
             e.bind("<FocusIn>", lambda ev, w=e: w.select_range(0, "end"))
@@ -3765,7 +3911,7 @@ class App(tk.Tk):
                         _problem = _vcf(path)
                         if _problem:
                             messagebox.showwarning("쿠키 파일 확인", _problem, parent=self._adv_win)
-                _pick_row = tk.Frame(win, bg=BG); _pick_row.pack(fill="x", padx=20, pady=(6, 0))
+                _pick_row = tk.Frame(win, bg=CARD); _pick_row.pack(fill="x", padx=20, pady=(6, 0))
                 self._btn(_pick_row, "쿠키 파일 고르기", _pick_cookie, small=True).pack(side="left")
                 self._btn(_pick_row, "비우기", lambda entry=e: (entry.delete(0, "end"), _refresh_summary()), small=True).pack(side="left", padx=(6, 0))
         def _refresh_summary(*_):
@@ -3790,20 +3936,20 @@ class App(tk.Tk):
         _show_proxy = tk.BooleanVar(value=False)
         def _toggle_proxy():
             entries["proxy"].config(show="" if _show_proxy.get() else "*")
-        _CB = lambda text, var, command=None: CheckBox(win, text, var, command, font=self._f(), fg=FG, bg=BG, box=SURFACE, accent=ACCENT)
+        _CB = lambda text, var, command=None: CheckBox(win, text, var, command, font=self._f(), fg=FG, bg=CARD, box=SURFACE, accent=ACCENT, border=CHECK_BORDER)
         _cb_show_proxy = _CB("프록시 주소 보이기 (오타 확인용)", _show_proxy, _toggle_proxy)
         _cb_show_proxy.pack(anchor="w", padx=20, pady=(8, 0), after=entries["proxy"])
         _cb_show_proxy._fs = self.fs
         Tooltip(_cb_show_proxy, "가려진 프록시 주소를 잠시 보여 오타를 확인합니다.")
         from core import FILENAME_STYLES as _FNS
         _section("파일")
-        _fn_row = tk.Frame(win, bg=BG); _fn_row.pack(fill="x", padx=20, pady=(10, 0))
-        tk.Label(_fn_row, text="파일 이름", bg=BG, fg=FG, font=self._f()).pack(side="left")
-        fn_style = Dropdown(_fn_row, list(_FNS.values()), font=self._f(), bg=SURFACE, fg=FG, highlightbackground=BG,
+        _fn_row = tk.Frame(win, bg=CARD); _fn_row.pack(fill="x", padx=20, pady=(10, 0))
+        tk.Label(_fn_row, text="파일 이름", bg=CARD, fg=FG, font=self._f()).pack(side="left")
+        fn_style = Dropdown(_fn_row, list(_FNS.values()), font=self._f(), bg=SURFACE, fg=FG, highlightbackground=CARD,
                             menu_font=self._f(), pady=6)
         fn_style.set(_FNS.get(self.settings.get("filename_style", "title"), _FNS["title"]))
         fn_style.pack(side="left", padx=(8, 0))
-        _fn_hint = tk.Label(_fn_row, text="", bg=BG, fg=MUTED, font=self._f(-1))
+        _fn_hint = tk.Label(_fn_row, text="", bg=CARD, fg=MUTED, font=self._f(-1))
         _fn_hint.pack(side="left", padx=(8, 0))
         def _fn_example(_e=None):
             _k = next((k for k, v in _FNS.items() if v == fn_style.get()), "title")
@@ -3891,12 +4037,14 @@ class App(tk.Tk):
                 _bad.focus_force(); _bad.select_range(0, "end")
                 return
             _old_sensitive = (self.settings.get("proxy", ""), self.settings.get("cookie_file", ""))
+            _old_look = (self.settings.get("theme", "light"), self.settings.get("accent", "blue"))
             self.settings.update(values)
             self.settings.update({"thumbnail": thumb.get(), "topmost": top.get(),
                                   "clipboard_watch": clip.get(), "embed_chapters": chap.get(),
                                   "ytdlp_auto_update": ytu.get(), "auto_preview": autop.get(),
                                   "record_fallback": recf.get(), "auto_find": autof.get(),
                                   "open_when_done": opend.get(), "large_font": large.get(),
+                                  "theme": theme_dd.get(), "accent": accent_var.get(),
                                   "filename_style": next((k for k, v in _FNS.items() if v == fn_style.get()), "title")})
             from core import validate_settings as _vs
             self.settings = _vs(self.settings)  # 따옴표 경로 등 정규화값으로 교체
@@ -3921,13 +4069,16 @@ class App(tk.Tk):
             self.status.config(text=_save_msg)
             self._mark_preview_stale()
             self._adv_win.destroy(); self.url.focus_set()
+            if _old_look != (self.settings.get("theme"), self.settings.get("accent")):
+                apply_theme(self.settings.get("theme"), self.settings.get("accent"))
+                self.after_idle(self._rebuild_ui)  # 창을 닫지 않고 새 색으로 다시 그림
         _initial = ({k: e.get() for k, e in entries.items()},
                     (thumb.get(), top.get(), clip.get(), chap.get(), ytu.get(), fn_style.get(), autop.get(),
-                     autof.get(), opend.get(), large.get()))
+                     autof.get(), opend.get(), large.get(), theme_dd.get(), accent_var.get()))
         def _close_adv():
             _now = ({k: e.get() for k, e in entries.items()},
                     (thumb.get(), top.get(), clip.get(), chap.get(), ytu.get(), fn_style.get(), autop.get(),
-                     autof.get(), opend.get(), large.get()))
+                     autof.get(), opend.get(), large.get(), theme_dd.get(), accent_var.get()))
             if _now != _initial and not messagebox.askyesno(
                     "설정", "바꾼 내용이 저장되지 않았습니다. 버리고 닫을까요?",
                     default="no", parent=self._adv_win):

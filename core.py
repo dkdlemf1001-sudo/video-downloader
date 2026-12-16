@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse
 import base64, ipaddress, os, sys
 
-VERSION = "2.4.1"
+VERSION = "2.4.2"
 
 def ffmpeg_hint() -> str:
     """exe(frozen)만 복사한 사용자에게 없는 bat 파일을 안내하지 않는다.
@@ -146,6 +146,7 @@ DEFAULT_SETTINGS = {
     "music_cover": True, "music_tags": True,  # 앨범 커버(썸네일) 넣기, 곡 정보(제목·가수) 넣기
     "add_metadata": False, "embed_cover": False,  # 항목별: 위 두 설정이 실제 작업에 적용된 값
     "auto_find": True,  # 받기에 실패하면 자동으로 사이트에서 영상 찾아 받기
+    "theme": "light", "accent": "blue",  # 화면: 밝게/어둡게 × 포인트 색 (2.4.2)
     "schema_version": SETTINGS_SCHEMA_VERSION,
 }
 VIDEO_FORMATS = ("mp4", "webm", "mkv")
@@ -276,6 +277,8 @@ def validate_settings(raw) -> dict:
         if len(_md) <= 1024:
             s["music_dir"] = os.path.abspath(Path(os.path.expandvars(_md)).expanduser())
     s["mode"] = "music" if raw.get("mode") == "music" else "video"
+    s["theme"] = raw.get("theme") if raw.get("theme") in ("light", "dark") else "light"
+    s["accent"] = raw.get("accent") if raw.get("accent") in ("blue", "purple", "teal", "orange", "pink") else "blue"
     s["music_format"] = _valid_choice(raw, "music_format", list(AUDIO_FORMATS), s["music_format"])
     if "mode" not in raw and (raw.get("audio_only") in (True, "true", "1") or raw.get("format") in AUDIO_FORMATS):
         # 2.3 이전 '소리만' 설정 → 음악 탭으로 옮긴다

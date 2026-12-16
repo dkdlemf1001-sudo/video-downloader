@@ -3759,7 +3759,7 @@ class TestRound64(unittest.TestCase):
         for marker in ("img.height() > 200", 'tk.call("grab", "current")', ".popdown",
                        "keep_index=_sel_index", "_attach_context_menus", "<Control-L>",
                        "<Control-BackSpace>", "window_width", "_mouse_edit",
-                       'q.bind("<Down>"', 'highlightcolor="#9d8cff"'):
+                       'q.bind("<Down>"', 'highlightcolor=FOCUS'):
             self.assertIn(marker, src, marker)
 
     def test_window_size_settings(self):
@@ -6187,6 +6187,84 @@ class TestV24Gui(unittest.TestCase):
         self.assertEqual([it["id"] for it in app.jobs.snapshot()][-1], ids[0])
         app._sync_resume_btn()
         self.assertEqual(app.resume_btn.cget("text"), "대기열 다시 시작")
+
+
+class TestV242Theme(unittest.TestCase):
+    """2.4.2: 밝게(기본)/어둡게 테마 × 포인트 색, 설정에서 바꾸면 창을 닫지 않고 다시 그림."""
+    def test_settings_validate(self):
+        s = core.validate_settings({})
+        self.assertEqual((s["theme"], s["accent"]), ("light", "blue"))
+        s = core.validate_settings({"theme": "dark", "accent": "teal"})
+        self.assertEqual((s["theme"], s["accent"]), ("dark", "teal"))
+        s = core.validate_settings({"theme": "neon", "accent": "#ff0000"})
+        self.assertEqual((s["theme"], s["accent"]), ("light", "blue"))
+
+    def test_apply_theme_palette(self):
+        try:
+            import gui
+        except Exception as e:
+            self.skipTest(f"gui 불러오기 실패: {e}")
+        self.addCleanup(gui.apply_theme, "light", "blue")
+        gui.apply_theme("dark", "purple")
+        self.assertEqual((gui.THEME, gui.ACCENT, gui.BG), ("dark", "#6c5ce7", gui.THEMES["dark"]["BG"]))
+        dark_focus = gui.FOCUS
+        gui.apply_theme("light", "orange")
+        self.assertEqual((gui.THEME, gui.ACCENT, gui.BG), ("light", "#e8710a", gui.THEMES["light"]["BG"]))
+        self.assertEqual(gui.STATE_COLORS["active"], gui.PROG)
+        import widgets
+        self.assertEqual(widgets.FOCUS, gui.FOCUS)
+        self.assertNotEqual(dark_focus, gui.FOCUS)
+        gui.apply_theme("없는테마", "없는색")  # 이상한 값은 밝게·파랑
+        self.assertEqual((gui.THEME, gui.ACCENT), ("light", "#2f6fed"))
+        # 두 테마 모두 같은 색 이름을 가진다 (한쪽에만 있으면 바꿀 때 옛 색이 남는다)
+        self.assertEqual(set(gui.THEMES["light"]), set(gui.THEMES["dark"]))
+        # 글자와 바탕 대비 (WCAG 4.5:1 이상)
+        def lum(c):
+            r, g, b = (int(c[i:i + 2], 16) / 255 for i in (1, 3, 5))
+            f = lambda x: x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4
+            return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+        def ratio(a, b):
+            la, lb = sorted((lum(a), lum(b)), reverse=True)
+            return (la + 0.05) / (lb + 0.05)
+        for t in ("light", "dark"):
+            p = gui.THEMES[t]
+            self.assertGreaterEqual(ratio(p["FG"], p["CARD"]), 7, t)
+            self.assertGreaterEqual(ratio(p["MUTED"], p["CARD"]), 4.5, t)
+        for k, (_, col) in gui.ACCENTS.items():  # 포인트 색 버튼의 흰 글자
+            self.assertGreaterEqual(ratio("#ffffff", col), 3.0, k)
+
+    def test_live_rebuild_keeps_list_and_input(self):
+        from unittest import mock
+        try:
+            import tkinter as tk
+            tk.Tk().destroy()
+        except Exception as e:
+            self.skipTest(f"화면 없음: {e}")
+        import gui
+        home = tempfile.mkdtemp()
+        for name, val in (("SETTINGS_FILE", Path(home) / "settings.json"),):
+            p = mock.patch.object(core, name, val); p.start(); self.addCleanup(p.stop)
+        for meth in ("_welcome", "_ffmpeg_first_run", "_startup_update_checks", "_restore_queue"):
+            p = mock.patch.object(gui.App, meth, lambda self, *a, **k: None); p.start(); self.addCleanup(p.stop)
+        self.addCleanup(gui.apply_theme, "light", "blue")
+        app = gui.App(); app.withdraw()
+        self.addCleanup(lambda: (setattr(app, "_closed", True), app.destroy()))
+        self.assertEqual(gui.THEME, "light")
+        app._recent_add("https://e.com/a", {}, "ok", "완료", title="고양이")
+        app._recent_add("https://e.com/b", {}, "failed", "실패", title="강아지")
+        app._url_var.set("https://e.com/new")
+        app._tabbar.select("failed", notify=True)
+        app.write("기록 한 줄")
+        old_card = app._input_card
+        gui.apply_theme("dark", "teal"); app._rebuild_ui(); app.update()
+        self.assertFalse(old_card.winfo_exists())
+        self.assertEqual(app._input_card.cget("bg"), gui.THEMES["dark"]["CARD"])
+        self.assertEqual([r["title"] for r in app._recent], ["고양이", "강아지"])
+        self.assertEqual(app._url_var.get(), "https://e.com/new")
+        self.assertEqual(app._tabbar.selected(), "failed")
+        self.assertIn("기록 한 줄", app.logbox.get("1.0", "end"))
+        self.assertEqual(app._dl_btn.cget("bg"), "#0f9a8c")
+        self.assertEqual(len([w for w in app.winfo_children() if isinstance(w, tk.Menu)]), 1)  # 메뉴는 하나만
 
 
 if __name__ == "__main__":

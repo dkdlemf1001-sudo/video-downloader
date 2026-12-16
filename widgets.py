@@ -130,7 +130,7 @@ def rounded_image(root, w, h, r, fill, outline=None, width=2, top_only=False):
     if outline:
         kw.update(outline=_rgb(outline, root) + (255,), width=width * s)
     d.rounded_rectangle(box, **kw)
-    im = im.resize((w, h), Image.LANCZOS)
+    im = im.resize((w, h), Image.BOX)  # 면적 평균: LANCZOS는 투명 가장자리에서 튀어 흰 점이 남는다
     img = ImageTk.PhotoImage(im, master=root)
     if len(_IMG_CACHE) > 600:
         _IMG_CACHE.clear()
@@ -177,8 +177,8 @@ class RoundButton(tk.Canvas):
         pbg = highlightbackground or parent.cget("bg")
         super().__init__(parent, highlightthickness=0, bd=0, bg=pbg, takefocus=takefocus, cursor="hand2")
         self._o = {"text": text, "state": "normal", "command": command, "padx": padx, "pady": pady,
-                   "bg": bg, "fg": fg, "activebackground": activebackground or _shade(bg, 1.15),
-                   "press": pressbackground or _shade(bg, 0.85), "disabledbackground": disabledbackground,
+                   "bg": bg, "fg": fg, "activebackground": activebackground or _hover(bg),
+                   "press": pressbackground or _press(bg), "disabledbackground": disabledbackground,
                    "disabledforeground": disabledforeground, "font": font, "radius": radius,
                    "minwidth": minwidth, "outline": outline}
         self._hover = self._down = self._focus = False
@@ -208,8 +208,8 @@ class RoundButton(tk.Canvas):
                 redraw = True
             elif k == "bg" or k == "background":
                 self._o["bg"] = v
-                self._o["activebackground"] = _shade(v, 1.15)
-                self._o["press"] = _shade(v, 0.85)
+                self._o["activebackground"] = _hover(v)
+                self._o["press"] = _press(v)
                 redraw = True
             elif k == "activebackground":
                 self._o["activebackground"] = v
@@ -308,6 +308,23 @@ class RoundButton(tk.Canvas):
     def _on_blur(self, _e=None):
         self._focus = False
         self._draw()
+
+
+def _is_light(color):
+    try:
+        r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+        return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6
+    except Exception:
+        return False
+
+
+def _hover(color):
+    """마우스를 올렸을 때 색: 어두운 바탕은 밝게, 밝은 바탕은 조금 어둡게 (밝은 테마에서도 티 나게)."""
+    return _shade(color, 0.94) if _is_light(color) else _shade(color, 1.15)
+
+
+def _press(color):
+    return _shade(color, 0.88) if _is_light(color) else _shade(color, 0.85)
 
 
 def _shade(color, k):
@@ -470,7 +487,7 @@ class CheckBox(tk.Canvas):
         dis = o["state"] == "disabled"
         y0 = (h - s) // 2
         fill = (_shade(o["accent"], 0.7) if dis else o["accent"]) if on else (
-            _shade(o["box"], 1.12) if self._hover and not dis else o["box"])
+            _hover(o["box"]) if self._hover and not dis else o["box"])
         outline = FOCUS if self._focus else (None if on else o["border"])
         draw_round(self, 1, y0, s, s, 4, fill, outline)
         if on:
