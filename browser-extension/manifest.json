@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "영상 다운로드 로더 연결",
+  "short_name": "영상 다운로더",
+  "version": "1.0.0",
+  "description": "보고 있는 영상이나 링크를 '영상 다운로드 로더' 앱으로 바로 보냅니다 (영상 또는 음원만).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAi11K8M3bYTKfFPaEZNnviRFinkbVZENNk1boTcGRNkZU7p90SxMxq6t4JHa9VqelyoHOIfgsPIzO1xm67VftunvAMsQsDqQ8ArVSz8dntP/pP9sfF5gtI4RfzqNI2xTukqnTrRXJC3TrKb2h/GXaxezQHZW7Gw8DBArvlfSnc6eWKsISixtRn1/BId+t7wO8M508a7oARrUHzHBt7DnZK8JOaQLpFHVr02q+q/BIdWQF/+14eJnP3//p6fRZYODdmPrG1VXBPMJ902Q7F+zeXgMlZvS11UkxkJx8ZlUvEfuInzJinz0zBInf6PRUCemvR5jaxEaSbbKZOJmgJg0e+wIDAQAB",
+  "minimum_chrome_version": "110",
+  "permissions": [
+    "contextMenus",
+    "cookies",
+    "storage",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "영상 다운로드 로더로 보내기",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "commands": {
+    "send-video": {
+      "suggested_key": {
+        "default": "Alt+Shift+D"
+      },
+      "description": "지금 보는 영상 받기"
+    },
+    "send-music": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "지금 보는 영상에서 음원만 받기"
+    }
+  }
+}

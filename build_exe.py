@@ -154,9 +154,10 @@ def main():
               "--add-data", f"{vendor / 'FFMPEG-NOTICE.txt'}{sep}ffmpeg-license"] if with_ff else []),
            "--add-data", f"{ROOT / 'LICENSES.md'}{sep}.",
            "--add-data", f"{ROOT / 'fonts'}{sep}fonts",  # Pretendard (OFL) - 프로그램 안에서만 등록
+           "--add-data", f"{ROOT / 'browser-extension'}{sep}browser-extension",  # 크롬·엣지 확장 (설치 안내 창에서 복사)
            "--collect-submodules", "yt_dlp", "--collect-submodules", "PIL",
            "--hidden-import", "updater", "--hidden-import", "diagnostics",
-           "--hidden-import", "fastdl", "--hidden-import", "sniff", "--hidden-import", "mserec", "--hidden-import", "ffmpeg_fetch", "--hidden-import", "widgets",
+           "--hidden-import", "fastdl", "--hidden-import", "sniff", "--hidden-import", "mserec", "--hidden-import", "ffmpeg_fetch", "--hidden-import", "widgets", "--hidden-import", "bridge",
            "--hidden-import", "ytdlp_update", "--hidden-import", "_build_info",
            "--version-file", str(ROOT / "version_info.txt"),
            str(ROOT / "gui.py")]

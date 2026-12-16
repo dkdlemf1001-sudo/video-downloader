@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse
 import base64, ipaddress, os, sys
 
-VERSION = "2.4.2"
+VERSION = "2.5.0"
 
 def ffmpeg_hint() -> str:
     """exe(frozen)만 복사한 사용자에게 없는 bat 파일을 안내하지 않는다.

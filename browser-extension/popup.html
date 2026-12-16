@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="" width="24" height="24">
+    <div class="h-text">
+      <div class="h-title">영상 다운로드 로더</div>
+      <div class="status" id="status"><span class="dot"></span><span id="status-text">앱 확인 중…</span></div>
+    </div>
+  </header>
+  <section class="page">
+    <div class="page-title" id="page-title">-</div>
+    <div class="page-host" id="page-host"></div>
+  </section>
+  <div class="buttons">
+    <button id="send-video" class="primary">▶&nbsp; 영상 받기</button>
+    <button id="send-music" class="secondary">♪&nbsp; 음원만 받기</button>
+  </div>
+  <div class="result" id="result" role="status"></div>
+  <label class="check"><input type="checkbox" id="send-cookies"> 로그인 정보(쿠키)도 같이 보내기</label>
+  <footer>
+    <span>단축키 Alt+Shift+D (영상) · Alt+Shift+M (음원)</span>
+    <span>앱이 꺼져 있으면 켠 뒤 보냅니다</span>
+  </footer>
+  <script src="popup.js"></script>
+</body>
+</html>

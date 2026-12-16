@@ -236,6 +236,7 @@ class App(tk.Tk):
             self._scroll_ready = True
         self.after(300, _scroll_init)  # 첫 포커스/레이아웃 이벤트가 지나간 뒤
         self._restore_queue()
+        self._start_bridge()
         threading.Thread(target=self._worker, daemon=True).start()
         self.after(100, self._poll)
         self.after(1500, self._watch_clipboard)
@@ -300,6 +301,20 @@ class App(tk.Tk):
         style.configure("Vertical.TScrollbar", troughcolor=BG, background=SCROLL, bordercolor=BG, arrowcolor=MUTED,
                         lightcolor=SCROLL, darkcolor=SCROLL, gripcount=0)
         style.map("Vertical.TScrollbar", background=[("active", SCROLL_HOVER)])
+        # 요즘 프로그램처럼 화살표 없는 얇은 스크롤바 (가로 막대도 같은 모양)
+        for _o in ("Vertical", "Horizontal"):
+            with contextlib.suppress(Exception):
+                style.layout(f"{_o}.TScrollbar", [(f"{_o}.Scrollbar.trough", {"sticky": "ns" if _o == "Vertical" else "ew",
+                              "children": [(f"{_o}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+            style.configure(f"{_o}.TScrollbar", troughcolor=BG, background=SCROLL, bordercolor=BG, lightcolor=SCROLL,
+                            darkcolor=SCROLL, gripcount=0, arrowsize=10, relief="flat")
+            style.map(f"{_o}.TScrollbar", background=[("active", SCROLL_HOVER), ("pressed", SCROLL_HOVER)])
+            # 카드색 창(설정·기록 등) 안의 스크롤바: 홈 색을 창 바탕과 맞춘다
+            with contextlib.suppress(Exception):
+                style.layout(f"Card.{_o}.TScrollbar", style.layout(f"{_o}.TScrollbar"))
+            style.configure(f"Card.{_o}.TScrollbar", troughcolor=CARD, background=SCROLL, bordercolor=CARD,
+                            lightcolor=SCROLL, darkcolor=SCROLL, gripcount=0, arrowsize=10, relief="flat")
+            style.map(f"Card.{_o}.TScrollbar", background=[("active", SCROLL_HOVER), ("pressed", SCROLL_HOVER)])
         style.configure("TProgressbar", troughcolor=CARD, background=PROG, thickness=14,  # 트랙 대비 3:1 이상 (70회차 B)
                         bordercolor=BORDER, lightcolor=PROG, darkcolor=PROG)
         style.configure("TCheckbutton", background=BG, foreground=FG, font=(FONT, self.fs))
@@ -370,7 +385,7 @@ class App(tk.Tk):
         if getattr(self, "_tabbar", None) is None:
             return
         music = self._mode() == "music"
-        order = [self._b_hist, self._b_adv, self._b_help, self.mode_seg, self.folder_lbl,
+        order = [self._b_web, self._b_hist, self._b_adv, self._b_help, self.mode_seg, self.folder_lbl,
                  self.url, self._b_paste, self._dl_btn]
         order += ([self.mfmt, self.aq, self.cookies, self._cb_play_m, self._cb_cover, self._cb_tags] if music
                   else [self.quality, self.fmt, self.cookies, self._cb_play, self._cb_subs])
@@ -396,6 +411,64 @@ class App(tk.Tk):
         box.pack(side="left", fill="both", expand=True)
         box._scroll_frame = frame
         return box
+
+    def _polish(self, win, title=None):
+        """하위 창을 메인과 같은 모양으로: 카드색 바탕, 테두리 있는 목록·글 상자(선택은 포인트 색),
+        회색 입력 칸, 맨 위 제목. 창을 다 만든 뒤 한 번 부른다."""
+        def walk(w):
+            yield w
+            for c in w.winfo_children():
+                if not isinstance(c, tk.Toplevel):
+                    yield from walk(c)
+        with contextlib.suppress(Exception):
+            win.configure(bg=CARD)
+        for w in walk(win):
+            cls = w.winfo_class()
+            with contextlib.suppress(Exception):
+                if cls in ("Frame", "Label", "Canvas") and str(w.cget("bg")) == BG:
+                    w.configure(bg=CARD)
+                if cls in ("Frame",) and int(str(w.cget("highlightthickness") or 0)) and str(w.cget("highlightbackground")) == BG:
+                    w.configure(highlightbackground=CARD)
+                if isinstance(w, RoundButton):
+                    w.configure(highlightbackground=CARD)
+                if cls == "TScrollbar":
+                    w.configure(style=f"Card.{'Vertical' if str(w.cget('orient')) == 'vertical' else 'Horizontal'}.TScrollbar")
+                if cls == "Listbox":
+                    w.configure(bg=CARD_ITEM, fg=FG, selectbackground=ACCENT, selectforeground=ON_ACCENT,
+                                highlightthickness=1, highlightbackground=BORDER, highlightcolor=FOCUS,
+                                activestyle="none", relief="flat", bd=0, selectborderwidth=0, font=self._f(1))
+                elif cls == "Text":
+                    w.configure(bg=CARD_ITEM, fg=FG, highlightthickness=1, highlightbackground=BORDER,
+                                highlightcolor=FOCUS, padx=14, pady=12, relief="flat", bd=0,
+                                insertbackground=FG, selectbackground=ACCENT, selectforeground=ON_ACCENT)
+                elif cls == "Entry":
+                    w.configure(bg=SURFACE, fg=FG, insertbackground=FG, highlightthickness=1,
+                                highlightbackground=BORDER, highlightcolor=FOCUS, relief="flat")
+        if title:
+            first = next(iter(win.pack_slaves()), None)
+            lbl = tk.Label(win, text=title, bg=CARD, fg=FG, font=self._f(4, "bold"), anchor="w")
+            if first is not None:
+                lbl.pack(fill="x", padx=16, pady=(16, 0), before=first)
+            else:
+                lbl.pack(fill="x", padx=16, pady=(16, 0))
+            win._title_lbl = lbl
+
+    def _format_help(self, box):
+        """사용법: '· 항목: 설명' 줄마다 항목 이름을 굵게, 줄 사이 간격, 줄바꿈 들여쓰기."""
+        with contextlib.suppress(Exception):
+            box.tag_configure("head", font=self._f(0, "semi"), foreground=FG)
+            box.tag_configure("item", spacing1=2, spacing3=10, lmargin1=0, lmargin2=12, foreground=MUTED)
+            box.tag_raise("head")
+            n = int(box.index("end-1c").split(".")[0])
+            for i in range(1, n + 1):
+                line = box.get(f"{i}.0", f"{i}.end")
+                if not line.strip():
+                    continue
+                box.tag_add("item", f"{i}.0", f"{i}.end+1c")
+                if line.startswith("· "):
+                    m = re.match(r"· ([^:：]{1,40})[:：]", line)
+                    if m:
+                        box.tag_add("head", f"{i}.0", f"{i}.{m.end()}")
 
     def _fit(self, win, want_w, want_h, min_w=420, min_h=320):
         """하위 창 크기를 글자 크기에 맞춰 키우고 화면 안으로 클램프.
@@ -493,6 +566,8 @@ class App(tk.Tk):
         _hr = tk.Frame(header, bg=HEADER); _hr.pack(side="right", padx=(0, 14))
         b_hist = self._btn(_hr, "기록", self._history, ghost=HEADER); b_hist.pack(side="left", padx=2)
         b_adv = self._btn(_hr, "설정", self._advanced, ghost=HEADER); b_adv.pack(side="left", padx=2)
+        b_web = self._btn(_hr, "브라우저 연동", self._browser_setup, ghost=HEADER); b_web.pack(side="left", padx=2)
+        self._b_web = b_web
         b_help = self._btn(_hr, "도움말", self._help, ghost=HEADER); b_help.pack(side="left", padx=2)
         self._b_help = b_help
         self._b_hist, self._b_adv = b_hist, b_adv
@@ -640,6 +715,8 @@ class App(tk.Tk):
         self._search.pack(side="left", ipady=5, padx=(0, 8))
         _sph = tk.Label(_sf, text="제목·주소 검색", bg=SURFACE, fg=PLACEHOLDER, font=F(-1), cursor="xterm")
         def _sync_sph(*_):
+            if not _sph.winfo_exists():
+                return  # 테마를 바꿔 화면을 다시 그린 뒤 남은 옛 호출
             if self._search_var.get() or self.focus_get() is self._search:
                 _sph.place_forget()
             else:
@@ -742,6 +819,7 @@ class App(tk.Tk):
                      (b_prev, "받기 전에 제목·길이·용량·썸네일을 확인합니다."),
                      (b_adv, "속도·프록시·쿠키 파일·파일 이름 등 설정을 바꿉니다."),
                      (b_hist, "이전 다운로드 기록을 검색합니다."),
+                     (b_web, "크롬·엣지에서 보고 있는 영상을 버튼 한 번으로 이 앱에 보내는 확장 프로그램을 설치합니다."),
                      (b_help, "사용법과 단축키를 봅니다 (F1)."),
                      (self.resume_btn, lambda: "멈춘 대기열을 다시 시작합니다." if self.jobs.is_paused()
                       else "지금 받는 영상이 끝나면 다음 항목으로 넘어가지 않고 멈춥니다."),
@@ -1128,6 +1206,7 @@ class App(tk.Tk):
         menubar.add_cascade(label="파일(F)", menu=m, underline=3)
         h = tk.Menu(menubar, tearoff=0)
         h.add_command(label="사용법  F1", command=self._help)
+        h.add_command(label="브라우저 연동 (크롬·엣지)…", command=self._browser_setup)
         h.add_command(label="로그 보기", command=self._log_viewer)
         h.add_command(label="처음 안내 다시 보기", command=self._welcome)
         h.add_command(label="사이트 검증 실행 (실기 진단)", command=self._run_diagnostics)
@@ -1548,6 +1627,10 @@ class App(tk.Tk):
         box._scroll_frame.pack(fill="both", expand=True, padx=12, pady=(12, 6))
         lines = read_log_tail(300)
         box.insert("end", "\n".join(lines) if lines else "로그가 없습니다.")
+        self._polish(win, "실행 기록")
+        with contextlib.suppress(Exception):  # 기록은 고정폭 글꼴이 읽기 쉽다
+            _mono = next((f for f in ("D2Coding", "Consolas", "Cascadia Mono", "DejaVu Sans Mono") if f in tkfont.families(self)), "TkFixedFont")
+            box.configure(font=(_mono, max(8, self.fs - 1)), wrap="none")
         box.see("end")
         self._readonly(box); win.after_idle(box.focus_force)
         win.bind("<Escape>", lambda e: (win.destroy(), self.url.focus_set(), "break")[2])  # 전역 Esc(취소)로 전파 방지+포커스 복귀
@@ -1628,6 +1711,8 @@ class App(tk.Tk):
         box = self._text_with_scroll(win, wrap="word")
         box._scroll_frame.pack(fill="both", expand=True, padx=12, pady=(12, 6))
         box.insert("end", text); self._readonly(box); self._help_box = box
+        self._polish(win, "사용법")
+        self._format_help(box)
         win.bind("<Escape>", lambda e: (_close_help(), "break")[1])
         win.protocol("WM_DELETE_WINDOW", _close_help)
         if modal_parent is not None:
@@ -2641,6 +2726,7 @@ class App(tk.Tk):
         box.bind("<Return>", lambda e: (download(), "break")[1])
         win.bind("<Escape>", lambda e: (close(), "break")[1])
         win.protocol("WM_DELETE_WINDOW", close)
+        self._polish(win)
         self._tab_order([box, b_all, b_none, b_deep, b_win, dl, b_close])
         _wid = id(win)
         def start(deep="auto"):
@@ -3537,6 +3623,7 @@ class App(tk.Tk):
                 keep = selected_id()
                 render(keep_id=keep)
                 win.after(1500, refresh)
+        self._polish(win, "대기열 순서 편집")
         render(); win.after(1500, refresh)
         box.focus_set()
 
@@ -3765,6 +3852,7 @@ class App(tk.Tk):
         q.bind("<Return>", lambda e: (box.focus_set(), "break")[1])  # 검색 Enter가 주소를 교체하지 않게 (67회차 B)
         win.bind("<Escape>", lambda e: (win.destroy(), self.url.focus_set(), "break")[2])  # 전역 Esc(취소)로 전파 방지+포커스 복귀
         win.protocol("WM_DELETE_WINDOW", lambda: (win.destroy(), self.url.focus_set()))
+        self._polish(win, "다운로드 기록")
         def _on_key(_e=None):
             if q.get() != _hist_state["query"]:
                 _hist_state["query"] = q.get(); render()
@@ -3801,7 +3889,7 @@ class App(tk.Tk):
         self._adv_feedback = _adv_feedback
         # 작은 화면/큰 글씨에서 체크박스가 창 밖으로 사라지지 않게 스크롤 (55회차)
         _canvas = tk.Canvas(win, bg=CARD, highlightthickness=0)
-        _vscroll = ttk.Scrollbar(win, orient="vertical", command=_canvas.yview)
+        _vscroll = ttk.Scrollbar(win, orient="vertical", command=_canvas.yview, style="Card.Vertical.TScrollbar")
         _canvas.configure(yscrollcommand=_vscroll.set)
         _vscroll.pack(side="right", fill="y"); _canvas.pack(side="left", fill="both", expand=True)
         _content = tk.Frame(_canvas, bg=CARD)
@@ -4446,6 +4534,188 @@ class App(tk.Tk):
         self._sync_resume_btn()
         self._persist_queue()
 
+    # ---------- 브라우저 연동 (v2.5) ----------
+    def _start_bridge(self):
+        """크롬·엣지 확장이 보낸 주소를 받는 연결을 켠다 (127.0.0.1만). 실패해도 앱은 그대로 쓴다."""
+        self._bridge = None
+        if os.environ.get("VD_NO_BRIDGE"):
+            return
+        try:
+            import bridge as _bridge
+            def on_add(job):  # 연결 스레드 → 메인 스레드에서 처리하고 결과를 돌려준다
+                holder = {"done": threading.Event(), "result": None}
+                self.events.put(("bridge_add", job, holder))
+                if not holder["done"].wait(5):
+                    return {"message": "앱이 바빠 잠시 뒤 대기열에 들어갑니다.", "added": 0}
+                return holder["result"] or {}
+            b = _bridge.Bridge(on_add, version=VERSION, on_show=lambda: self.events.put(("bridge_show",)))
+            if b.start():
+                self._bridge = b
+                # 어떤 경로로 창이 닫혀도(정상 종료가 아니어도) 포트를 놓는다
+                self.bind("<Destroy>", lambda e: b.stop() if e.widget is self else None, add="+")
+                log(f"브라우저 연동 연결: 127.0.0.1:{b.port}")
+            else:
+                log(f"브라우저 연동 연결을 열지 못했습니다(다른 프로그램이 포트 사용): {b.error}", level="WARN")
+            if os.name == "nt":  # videodl:// → 이 프로그램 (꺼져 있을 때 확장이 켤 수 있게)
+                threading.Thread(target=_bridge.register_protocol, daemon=True).start()
+        except Exception as e:
+            log(f"브라우저 연동 시작 실패: {e}", level="WARN")
+
+    def _bring_to_front(self):
+        with contextlib.suppress(Exception):
+            if self.state() == "iconic" or not self.winfo_viewable():
+                self.deiconify()
+            self.lift()
+            top = bool(self.attributes("-topmost"))
+            self.attributes("-topmost", True)  # 윈도우는 다른 프로그램 위로 올리려면 잠깐 맨 위로
+            if not top:
+                self.after(300, lambda: self.attributes("-topmost", bool(self.settings.get("topmost"))))
+            self.focus_force()
+
+    def _add_from_browser(self, job):
+        """확장이 보낸 주소를 대기열에 넣는다. 영상/음원은 보낸 쪽이 고른 것, 나머지 설정은 지금 화면 설정.
+        로그인 쿠키·Referer·브라우저 UA는 그 항목에만 붙인다(대기열 파일에는 저장 안 됨)."""
+        from core import write_session_cookies
+        if getattr(self, "_settings_state", "") == "transient":
+            return {"message": "앱이 설정을 읽는 중이라 넣지 못했습니다. 잠시 뒤 다시 보내 주세요.", "added": 0}
+        room = max(0, 1000 - self.pending)
+        if room == 0:
+            return {"message": "대기열이 가득 찼습니다(1000개).", "added": 0}
+        self.collect_settings()  # 화면에서 바꾼 옵션 반영
+        base = job_settings_for_mode({**self.settings, "mode": job.get("mode", "video")})
+        ck = write_session_cookies(job.get("cookies")) if job.get("cookies") else ""
+        existing = {canonical_url_key(u) for u in self.jobs.urls()}
+        if self._current_url:
+            existing.add(canonical_url_key(self._current_url))
+        if not self.pending:
+            self._session_total = 0; self._session_done = 0
+        added = skipped = 0
+        for u in job["urls"][:room]:
+            key = canonical_url_key(u)
+            if key in existing:
+                skipped += 1
+                continue
+            existing.add(key)
+            self._tombstones.pop(key, None)
+            st = dict(base)
+            page = job.get("page_url") or ""
+            if page and canonical_url_key(page) != key:
+                st["referer"] = page  # 링크·영상 주소를 보낸 경우: 그 페이지에서 온 요청으로
+            if ck:
+                st["cookie_file"] = ck
+                if job.get("user_agent"):  # 로그인 쿠키가 브라우저 정보(UA)에 묶인 사이트 대비
+                    st["req_headers"] = {"User-Agent": job["user_agent"]}
+            if job.get("title") and job.get("source") in ("video", "audio") and not st.get("title_hint"):
+                st["title_hint"] = job["title"]  # 영상 파일 주소를 바로 받으면 이름이 index.mp4가 되지 않게
+            self.jobs.put(u, st, threading.Event()); self.pending += 1; added += 1
+            self._session_total += 1
+            self.write(f"브라우저에서 받음{' (음원)' if job.get('mode') == 'music' else ''}: {redact_url(u)}")
+        if added:
+            self._skip_backoff.clear()
+            self._sync_cancel_btn(); self._sync_resume_btn()
+            self._persist_queue(debounce=True)
+            self._render_cards(force=True)
+            word = "음원 받기" if job.get("mode") == "music" else "다운로드"
+            msg = f"브라우저에서 보낸 영상 {added}개를 {word} 대기열에 넣었습니다" + (
+                " (멈춰 있음 - [다시 시작]을 누르세요)" if self.jobs.is_paused() else "")
+            self.status.config(text=msg)
+            return {"message": msg, "added": added, "duplicate": skipped}
+        return {"message": "이미 받거나 기다리는 영상입니다.", "added": 0, "duplicate": skipped}
+
+    def _browser_setup(self):
+        """브라우저 연동 설치 안내 + 연결 상태."""
+        import time
+        w = getattr(self, "_bsetup_win", None)
+        if w is not None and w.winfo_exists():
+            w.lift(); w.focus_set(); return
+        import bridge as _bridge
+        win = tk.Toplevel(self); self._bsetup_win = win
+        win.title("브라우저 연동"); win.configure(bg=CARD); win.transient(self)
+        self._fit(win, 560, 600, min_h=460)
+        F = self._f
+        tk.Label(win, text="브라우저 연동", bg=CARD, fg=FG, font=F(5, "bold"), anchor="w").pack(fill="x", padx=24, pady=(20, 0))
+        tk.Label(win, text="크롬·엣지에서 보고 있는 영상을 버튼 한 번이나 우클릭으로 바로 받습니다.",
+                 bg=CARD, fg=MUTED, font=F(-1), anchor="w", justify="left").pack(fill="x", padx=24, pady=(2, 0))
+        st = tk.Label(win, text="", bg=CARD, fg=FG, font=F(0, "semi"), anchor="w")
+        st.pack(fill="x", padx=24, pady=(14, 0))
+        def _status():
+            if not win.winfo_exists():
+                return
+            b = getattr(self, "_bridge", None)
+            if b is None:
+                st.config(text="● 연결을 열지 못했습니다 (실행 로그 확인)", fg=STATE_COLORS["failed"])
+            elif b.last_ext_seen:
+                ago = int(time.time() - b.last_ext_seen)
+                st.config(text=f"● 확장 프로그램과 연결됨 ({'방금' if ago < 60 else f'{ago // 60}분 전'} 확인)",
+                          fg=STATE_COLORS["ok"])
+            else:
+                st.config(text="● 아직 확장 프로그램이 연결되지 않았습니다 (아래 순서대로 설치)", fg=MUTED)
+            win.after(2000, _status)
+        _status()
+        steps = tk.Frame(win, bg=CARD); steps.pack(fill="both", expand=True, padx=24, pady=(10, 0))
+        def _step(n, title, desc, buttons=()):
+            row = tk.Frame(steps, bg=CARD); row.pack(fill="x", pady=(12, 0))
+            c = tk.Canvas(row, width=26, height=26, bg=CARD, highlightthickness=0)
+            c.pack(side="left", anchor="n", padx=(0, 12))
+            c.create_oval(1, 1, 25, 25, fill=ACCENT, outline="")
+            c.create_text(13, 13, text=str(n), fill=ON_ACCENT, font=F(-1, "bold"))
+            col = tk.Frame(row, bg=CARD); col.pack(side="left", fill="x", expand=True)
+            tk.Label(col, text=title, bg=CARD, fg=FG, font=F(0, "semi"), anchor="w").pack(fill="x")
+            if desc:
+                d = tk.Label(col, text=desc, bg=CARD, fg=MUTED, font=F(-1), anchor="w", justify="left")
+                d.pack(fill="x")
+                d.bind("<Configure>", lambda e, w=d: w.config(wraplength=max(200, e.width - 4)))
+            if buttons:
+                br = tk.Frame(col, bg=CARD); br.pack(fill="x", pady=(6, 0))
+                for txt, cmd in buttons:
+                    self._btn(br, txt, cmd, small=True).pack(side="left", padx=(0, 6))
+        def _open_folder():
+            try:
+                d = _bridge.install_extension_files()
+            except Exception as e:
+                messagebox.showerror("브라우저 연동", f"확장 폴더를 준비하지 못했습니다.\n{e}", parent=win); return
+            with contextlib.suppress(Exception):
+                self.clipboard_clear(); self.clipboard_append(str(d))
+            self.open_folder(str(d))
+            self.status.config(text=f"확장 폴더: {d} (경로를 복사했습니다)")
+        def _open_ext_page(kind):
+            try:
+                _bridge.install_extension_files()
+            except Exception:
+                pass
+            try:
+                import sniff as _sn
+                exes = _sn.find_browsers()
+            except Exception:
+                exes = []
+            want = "msedge" if kind == "edge" else "chrome"
+            exe = next((e for e in exes if want in os.path.basename(e).lower()), None)
+            url = "edge://extensions/" if kind == "edge" else "chrome://extensions/"
+            if not exe:
+                with contextlib.suppress(Exception):
+                    self.clipboard_clear(); self.clipboard_append(url)
+                messagebox.showinfo("브라우저 연동", f"{'엣지' if kind == 'edge' else '크롬'}를 찾지 못했습니다.\n"
+                                    f"브라우저 주소창에 {url} 를 붙여넣으세요 (복사해 두었습니다).", parent=win)
+                return
+            with contextlib.suppress(Exception):
+                subprocess.Popen([exe, url])
+        _step(1, "확장 프로그램 폴더 준비", "아래 버튼을 누르면 폴더가 열리고 경로가 복사됩니다.",
+              [("확장 폴더 열기", _open_folder)])
+        _step(2, "브라우저의 확장 프로그램 페이지 열기", "크롬: chrome://extensions   엣지: edge://extensions",
+              [("크롬에서 열기", lambda: _open_ext_page("chrome")), ("엣지에서 열기", lambda: _open_ext_page("edge"))])
+        _step(3, "개발자 모드 켜고 폴더 불러오기",
+              "오른쪽 위(엣지는 왼쪽 아래) '개발자 모드'를 켜고 [압축해제된 확장 프로그램을 로드합니다]"
+              "(엣지: [압축 풀린 확장 로드])를 눌러 1번 폴더를 고릅니다.")
+        _step(4, "쓰는 법", "주소창 옆 퍼즐 조각 아이콘에서 '영상 다운로드 로더 연결'을 고정하세요. 영상 페이지에서 "
+              "아이콘을 누르거나, 영상·링크를 우클릭해 '영상 다운로드 로더로 받기 / 음원만 받기'. "
+              "단축키 Alt+Shift+D(영상), Alt+Shift+M(음원). 앱이 꺼져 있으면 켠 뒤 보냅니다.")
+        tk.Label(win, text="로그인한 사이트는 확장이 그 사이트의 로그인 쿠키만 앱에 같이 보냅니다(팝업에서 끌 수 있음). "
+                 "연결은 이 PC 안에서만 이뤄지고, 다른 웹사이트는 앱에 다운로드를 넣을 수 없습니다.",
+                 bg=CARD, fg=MUTED, font=F(-2), anchor="w", justify="left", wraplength=500).pack(fill="x", padx=24, pady=(14, 0))
+        bb = tk.Frame(win, bg=CARD); bb.pack(side="bottom", pady=16)
+        self._btn(bb, "닫기", win.destroy).pack()
+        win.bind("<Escape>", lambda e: win.destroy())
+
     def _flash_taskbar(self):
         """창이 앞에 없을 때만 작업 표시줄 단추를 깜빡인다 (윈도우). 창을 누르면 멈춘다."""
         if not sys.platform.startswith("win"):
@@ -4613,6 +4883,17 @@ class App(tk.Tk):
             self._on_done(ev)
         elif kind == "persist":
             self._persist_queue()
+        elif kind == "bridge_add":
+            holder = ev[2]
+            try:
+                holder["result"] = self._add_from_browser(ev[1])
+            except Exception as e:
+                log(f"브라우저에서 보낸 주소 처리 실패: {e}", level="WARN")
+                holder["result"] = {"message": "앱에서 처리하지 못했습니다.", "added": 0}
+            finally:
+                holder["done"].set()
+        elif kind == "bridge_show":
+            self._bring_to_front()
 
     def _poll(self):
         drained = True
@@ -4662,6 +4943,9 @@ class App(tk.Tk):
         self.cancel.set()
         self._skip_backoff.set()
         self._closed = True
+        with contextlib.suppress(Exception):
+            if getattr(self, "_bridge", None) is not None:
+                self._bridge.stop()
         self.destroy()
 
 if __name__ == "__main__":
@@ -4672,6 +4956,10 @@ if __name__ == "__main__":
         except Exception as _e:
             log(f"yt-dlp 업데이트 적용 실패(기본 yt-dlp 사용): {_e}")
         if not acquire_instance_lock():
+            # 이미 켜져 있으면 그 창을 앞으로 (시판 프로그램처럼). 브라우저가 켠 경우엔 조용히 끝낸다.
+            import bridge as _bridge
+            if _bridge.call_running("/show") is not None or _bridge.launched_by_protocol():
+                raise SystemExit(0)
             _root = tk.Tk(); _root.withdraw()
             messagebox.showinfo("이미 실행 중", "영상 다운로드 로더가 이미 실행 중입니다.\n두 창이 같은 대기열을 받으면 서로 덮어쓸 수 있어 한 창만 엽니다.")
             raise SystemExit(0)

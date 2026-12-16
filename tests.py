@@ -1,6 +1,7 @@
 import os as _os_env
 _os_env.environ.setdefault("VD_NO_SNIFF", "1")  # 실제 브라우저 깊게 찾기는 TestDeepFind에서만
-import tempfile, unittest
+_os_env.environ.setdefault("VD_NO_BRIDGE", "1")  # 앱 창 테스트가 실제 브라우저 연동 포트를 잡지 않게 (연동은 TestV25*에서)
+import json, shutil, subprocess, tempfile, time, unittest
 from pathlib import Path
 import core
 
@@ -1204,6 +1205,9 @@ class TestBoundary37_39(unittest.TestCase):
             core._verify_result_files(None)
 
     def test_thumbnail_webm_no_embed_and_remux(self):
+        from unittest import mock as _m
+        _p = _m.patch.object(core, "has_ffmpeg", return_value=True); _p.start(); self.addCleanup(_p.stop)
+        _p2 = _m.patch.object(core, "ffmpeg_path", return_value=core.ffmpeg_path() or "ffmpeg"); _p2.start(); self.addCleanup(_p2.stop)
         import tempfile as _tf
         with _tf.TemporaryDirectory(dir=".") as d:
             o = core.build_opts(dict(core.DEFAULT_SETTINGS, out_dir=d, format="webm", thumbnail=True))
@@ -1631,6 +1635,9 @@ class TestRound43PersistenceAndCooldown(unittest.TestCase):
 class TestRound43Audit(unittest.TestCase):
     _patch_app_dir = TestRound43PersistenceAndCooldown._patch_app_dir
     def test_empty_playlist_and_remux_and_locked(self):
+        from unittest import mock as _m
+        _p = _m.patch.object(core, "has_ffmpeg", return_value=True); _p.start(); self.addCleanup(_p.stop)
+        _p2 = _m.patch.object(core, "ffmpeg_path", return_value=core.ffmpeg_path() or "ffmpeg"); _p2.start(); self.addCleanup(_p2.stop)
         with self.assertRaises(RuntimeError):
             core._verify_result_files({"title": "x", "entries": []})
         opts = core.build_opts(dict(core.DEFAULT_SETTINGS, out_dir=".", format="mkv"))
@@ -2053,6 +2060,9 @@ class TestRound46ReviewA(unittest.TestCase):
         self.assertEqual(core.format_selector("최고화질", ffmpeg=False, fmt="webm"), "best[ext=webm][vcodec!=?none]")
         self.assertIn("ext=m4a", core.format_selector("최고화질", audio_only=True, fmt="m4a"))
     def test_thumbnail_file_preserved_and_chapters_audio(self):
+        from unittest import mock as _m
+        _p = _m.patch.object(core, "has_ffmpeg", return_value=True); _p.start(); self.addCleanup(_p.stop)
+        _p2 = _m.patch.object(core, "ffmpeg_path", return_value=core.ffmpeg_path() or "ffmpeg"); _p2.start(); self.addCleanup(_p2.stop)
         with tempfile.TemporaryDirectory() as d:
             o = core.build_opts(dict(core.DEFAULT_SETTINGS, out_dir=d, thumbnail=True, embed_chapters=True,
                                      audio_only=True, format="mp3"))
@@ -2286,7 +2296,10 @@ class TestRound49StructuredResult(unittest.TestCase):
             new, diff = core.preview_restore_settings(bak, current=cur)
             text = "\n".join(diff)
             self.assertIn("저장 폴더", text); self.assertIn("프록시", text); self.assertIn("720p", text)
-            self.assertNotIn("secret", text); self.assertNotIn("/home/someone", text)
+            self.assertNotIn("secret", text)
+            # 쿠키 경로는 끝 3단계까지만 (드라이브·맨 앞 폴더는 숨김)
+            self.assertNotIn(_os_env.path.abspath("/home/someone/cookies.txt"), text)
+            self.assertIn("someone/cookies.txt", text)
             self.assertIn("cookies.txt", text)
     def test_preview_restore_same_and_invalid(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2353,6 +2366,7 @@ class TestRound49StructuredResult(unittest.TestCase):
             bak.write_text(self._json.dumps({"proxy": "user:secretpw@proxy.example:8080"}))
             _n, diff = core.preview_restore_settings(bak, current=dict(core.DEFAULT_SETTINGS))
             self.assertNotIn("secretpw", "\n".join(diff))
+    @unittest.skipIf(_os_env.name == "nt", "윈도우는 유닉스 권한 비트(0600)가 없다")
     def test_backup_mode_0600(self):
         import os, stat
         with tempfile.TemporaryDirectory() as d:
@@ -2881,7 +2895,7 @@ class TestRound57Residual(unittest.TestCase):
 
     def test_quoted_cookie_path_normalized(self):
         s = core.validate_settings({"cookie_file": '"/tmp/cookies.txt"'})
-        self.assertEqual(s["cookie_file"], "/tmp/cookies.txt")
+        self.assertEqual(s["cookie_file"], _os_env.path.abspath("/tmp/cookies.txt"))
 
     def test_validatorless_resume_restarts(self):
         import hashlib, json as _j
@@ -2994,7 +3008,7 @@ class TestRound57Residual(unittest.TestCase):
         new, diff = preview
         self.assertEqual(new["quality"], "480p")
         self.assertEqual(new["proxy"], "http://127.0.0.1:8080")  # 없는 키는 현재 값 유지
-        self.assertEqual(new["out_dir"], "/tmp/keep-me")
+        self.assertEqual(new["out_dir"], _os_env.path.abspath("/tmp/keep-me"))
         self.assertFalse(any("프록시" in d for d in diff))
         restored = core.restore_settings(bak)
         self.assertIsNotNone(restored)
@@ -3192,7 +3206,7 @@ class TestRound57Residual(unittest.TestCase):
         import tempfile
         # A4: 폴더명 템플릿 해석 방지
         o = core.build_opts(dict(core.DEFAULT_SETTINGS, out_dir="/tmp/%(title)s-x"))
-        self.assertEqual(o["paths"]["home"], "/tmp/%(title)s-x")
+        self.assertEqual(o["paths"]["home"], _os_env.path.abspath("/tmp/%(title)s-x"))
         self.assertNotIn("/tmp/", o["outtmpl"])
         # A7: 설정 오류는 쿠키 재시도 제외
         self.assertEqual(core._next_cookie_attempt("chrome", "chrome",
@@ -3275,6 +3289,9 @@ class TestRound61(unittest.TestCase):
         self.assertIn("짧은 경로", core.translate_error("[WinError 206] x"))
 
     def test_cookie_expandvars_and_expiry(self):
+        from unittest import mock as _m
+        _p = _m.patch.dict(_os_env.environ, {"HOME": _os_env.environ.get("HOME") or _os_env.path.expanduser("~")})
+        _p.start(); self.addCleanup(_p.stop)
         s = core.validate_settings({"cookie_file": "$HOME/cookies.txt"})
         self.assertNotIn("$HOME", s["cookie_file"])
         import tempfile
@@ -4578,6 +4595,9 @@ class TestRound70(unittest.TestCase):
                                 {"id": "2", "is_live": True, "_vd_rejected": "live"}]}
             self.assertEqual(core._verify_result_files(info), "")
     def test_subtitle_manual_first_and_format_priority(self):
+        from unittest import mock as _m
+        _p = _m.patch.object(core, "has_ffmpeg", return_value=True); _p.start(); self.addCleanup(_p.stop)
+        _p2 = _m.patch.object(core, "ffmpeg_path", return_value=core.ffmpeg_path() or "ffmpeg"); _p2.start(); self.addCleanup(_p2.stop)
         info = {"requested_subtitles": {"ko-KR": {}, "ko": {}},
                 "subtitles": {"ko-KR": [{}]}, "automatic_captions": {"ko": [{}]}}
         core._prune_subtitle_variants(info)
@@ -6265,6 +6285,288 @@ class TestV242Theme(unittest.TestCase):
         self.assertIn("기록 한 줄", app.logbox.get("1.0", "end"))
         self.assertEqual(app._dl_btn.cget("bg"), "#0f9a8c")
         self.assertEqual(len([w for w in app.winfo_children() if isinstance(w, tk.Menu)]), 1)  # 메뉴는 하나만
+
+
+class TestV25Bridge(unittest.TestCase):
+    """2.5: 브라우저 연동 - 우리 확장(Origin)과 같은 PC 토큰만 받고, 웹페이지·외부 Host는 거절."""
+    def setUp(self):
+        import bridge
+        from unittest import mock
+        self.bridge = bridge
+        self.home = tempfile.mkdtemp()
+        p = mock.patch.object(bridge, "info_path", lambda: Path(self.home) / "bridge.json"); p.start(); self.addCleanup(p.stop)
+        self.jobs, self.shown = [], []
+        self.b = bridge.Bridge(lambda job: (self.jobs.append(job), {"message": "ok"})[1], version="1.2.3",
+                               on_show=lambda: self.shown.append(1))
+        # 실제 포트와 겹치지 않게 테스트용 포트
+        self.assertTrue(self.b.start(ports=(47391, 47392, 47393)), self.b.error)
+        self.addCleanup(self.b.stop)
+        self.ext = f"chrome-extension://{bridge.EXT_ID}"
+
+    def req(self, method, path, body=None, headers=None, host=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.b.port, timeout=5)
+        h = {"Host": host or f"127.0.0.1:{self.b.port}"}
+        h.update(headers or {})
+        data = json.dumps(body).encode() if isinstance(body, (dict, list)) else body
+        if data is not None:
+            h.setdefault("Content-Type", "application/json")
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        out = r.read()
+        c.close()
+        try:
+            return r.status, json.loads(out or b"{}"), r.getheader("Access-Control-Allow-Origin")
+        except ValueError:
+            return r.status, {}, r.getheader("Access-Control-Allow-Origin")
+
+    def test_extension_id_matches_manifest_key(self):
+        m = json.loads(Path("browser-extension/manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["key"], self.bridge.EXT_PUBLIC_KEY)
+        self.assertEqual(self.bridge.extension_id_from_key(m["key"]), self.bridge.EXT_ID)
+        self.assertEqual(m["manifest_version"], 3)
+        for f in ("background.js", "popup.html", "popup.js", "popup.css", "icons/icon128.png"):
+            self.assertTrue((Path("browser-extension") / f).is_file(), f)
+        # 확장 포트 목록과 앱 포트 목록이 같아야 서로 찾는다
+        js = Path("browser-extension/background.js").read_text(encoding="utf-8")
+        self.assertIn("const PORTS = [" + ", ".join(map(str, self.bridge.PORTS)) + "]", js)
+
+    def test_extension_js_syntax(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 없음")
+        for f in ("background.js", "popup.js"):
+            r = subprocess.run([node, "--check", str(Path("browser-extension") / f)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_ping(self):
+        st, j, acao = self.req("GET", "/ping", headers={"Origin": self.ext})
+        self.assertEqual((st, j["app"], j["version"], acao), (200, "video-downloader", "1.2.3", self.ext))
+        # 확장 서비스 워커의 GET (크롬은 Origin 없이 Sec-Fetch-Site: none, 실측)
+        st, j, _ = self.req("GET", "/ping", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "cors"})
+        self.assertEqual(st, 200)
+        self.assertTrue(self.b.last_ext_seen > 0)
+
+    def test_rejects_web_pages_and_foreign_hosts(self):
+        good = {"url": "https://www.youtube.com/watch?v=x"}
+        for hdr in ({"Origin": "https://evil.example"}, {"Origin": "http://127.0.0.1:8080"}, {},
+                    {"Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"},
+                    {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "cors"},  # POST는 Origin이 꼭 있어야
+                    {"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors"}):
+            st, _, acao = self.req("POST", "/add", good, headers=hdr)
+            self.assertEqual(st, 403, hdr); self.assertIsNone(acao)
+        st, _, _ = self.req("GET", "/ping", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate"})
+        self.assertEqual(st, 403)  # 주소창 입력
+        st, _, _ = self.req("GET", "/ping", headers={"Origin": "https://evil.example"})
+        self.assertEqual(st, 403)
+        # DNS 리바인딩: 다른 Host 이름
+        st, _, _ = self.req("POST", "/add", good, headers={"Origin": self.ext}, host=f"evil.example:{self.b.port}")
+        self.assertEqual(st, 403)
+        # 사전 확인(OPTIONS)도 우리 확장만
+        st, _, acao = self.req("OPTIONS", "/add", headers={"Origin": "https://evil.example",
+                                                           "Access-Control-Request-Method": "POST"})
+        self.assertEqual((st, acao), (403, None))
+        st, _, acao = self.req("OPTIONS", "/add", headers={"Origin": self.ext, "Access-Control-Request-Method": "POST"})
+        self.assertEqual((st, acao), (204, self.ext))
+        self.assertEqual(self.jobs, [])
+
+    def test_add_validates_input(self):
+        H = {"Origin": self.ext}
+        st, j, _ = self.req("POST", "/add", {"url": "https://m.example/watch?v=1", "mode": "music",
+                                             "page_url": "https://m.example/p", "title": "제목\x00",
+                                             "user_agent": "Mozilla/5.0 Test", "source": "video",
+                                             "cookies": [{"name": "s", "value": "1", "domain": "m.example", "hostOnly": False,
+                                                          "path": "/", "httpOnly": True, "expirationDate": 2e9},
+                                                         {"name": "bad\t", "value": "x", "domain": "m.example"}]}, headers=H)
+        self.assertEqual((st, j.get("ok")), (200, True))
+        job = self.jobs[-1]
+        self.assertEqual((job["urls"], job["mode"], job["title"], job["source"]),
+                         (["https://m.example/watch?v=1"], "music", "제목", "video"))
+        self.assertEqual([(c["domain"], c["name"], c["httpOnly"]) for c in job["cookies"]], [(".m.example", "s", True)])
+        for bad in ({"url": "javascript:alert(1)"}, {"url": "file:///etc/passwd"}, {"url": ""}, {"urls": []},
+                    {"url": "https://" + "a" * 9000}):
+            st, _, _ = self.req("POST", "/add", bad, headers=H)
+            self.assertEqual(st, 400, bad)
+        st, _, _ = self.req("POST", "/add", b"url=https://x.example", headers={**H, "Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(st, 415)
+        st, _, _ = self.req("POST", "/add", b"{", headers=H)
+        self.assertEqual(st, 400)
+        st, _, _ = self.req("POST", "/add", b"x" * (self.bridge.MAX_BODY + 1), headers=H)
+        self.assertEqual(st, 413)
+        many = self.bridge.parse_add({"urls": [f"https://e.example/{i}" for i in range(80)] + ["https://e.example/0"]})
+        self.assertEqual(len(many["urls"]), self.bridge.MAX_URLS)
+        self.assertEqual(self.bridge.parse_add({"url": "https://e.example", "mode": "x"})["mode"], "video")
+
+    def test_second_launch_brings_window_forward_with_token(self):
+        info = json.loads((Path(self.home) / "bridge.json").read_text(encoding="utf-8"))
+        self.assertEqual(info["port"], self.b.port)
+        if os.name != "nt":
+            self.assertEqual(os.stat(Path(self.home) / "bridge.json").st_mode & 0o777, 0o600)
+        st, _, _ = self.req("POST", "/show", {}, headers={"X-VD-Token": "wrong"})
+        self.assertEqual(st, 403)
+        self.assertEqual(self.bridge.call_running("/show"), {"ok": True})
+        self.assertEqual(self.shown, [1])
+        self.b.stop()
+        self.assertFalse((Path(self.home) / "bridge.json").exists())
+        self.assertIsNone(self.bridge.call_running("/show"))  # 꺼져 있으면 None → 새로 실행
+
+    def test_protocol_helpers(self):
+        self.assertTrue(self.bridge.launched_by_protocol(["app", "videodl://open"]))
+        self.assertFalse(self.bridge.launched_by_protocol(["app", "https://x"]))
+        self.assertIn('"%1"', self.bridge.launch_command())
+        if os.name != "nt":
+            self.assertFalse(self.bridge.register_protocol())
+
+    def test_install_extension_files_copies_to_stable_folder(self):
+        from unittest import mock
+        with mock.patch.object(self.bridge, "_app_dir", lambda: Path(self.home)):
+            d = self.bridge.install_extension_files()
+            self.assertEqual(d, Path(self.home) / "browser-extension")
+            self.assertTrue((d / "manifest.json").is_file() and (d / "icons" / "icon48.png").is_file())
+            (d / "popup.js").write_text("// 옛 파일", encoding="utf-8")
+            self.bridge.install_extension_files()  # 바뀐 파일은 다시 덮어쓴다 (앱 업데이트로 확장도 갱신)
+            self.assertNotIn("옛 파일", (d / "popup.js").read_text(encoding="utf-8"))
+
+
+class TestV25BrowserToQueue(unittest.TestCase):
+    """2.5: 확장이 보낸 주소가 앱 대기열로 (영상/음원, 쿠키·Referer·제목은 그 항목에만)."""
+    def setUp(self):
+        from unittest import mock
+        try:
+            import tkinter as tk
+            tk.Tk().destroy()
+        except Exception as e:
+            self.skipTest(f"화면 없음: {e}")
+        import gui
+        self.home = tempfile.mkdtemp()
+        for name, val in (("SETTINGS_FILE", Path(self.home) / "settings.json"), ("SESSION_DIR", Path(self.home) / "sess")):
+            p = mock.patch.object(core, name, val); p.start(); self.addCleanup(p.stop)
+        for meth in ("_welcome", "_ffmpeg_first_run", "_startup_update_checks", "_restore_queue"):
+            p = mock.patch.object(gui.App, meth, lambda self, *a, **k: None); p.start(); self.addCleanup(p.stop)
+        self.app = gui.App(); self.app.withdraw()
+        self.addCleanup(lambda: (setattr(self.app, "_closed", True), self.app.destroy()))
+        self.app.jobs.set_paused(True)  # 테스트 중 실제로 받지 않게
+
+    def test_music_with_cookies_and_referer(self):
+        import bridge
+        job = bridge.parse_add({"url": "https://cdn.m.example/a.mp4", "mode": "music", "page_url": "https://m.example/p",
+                                "title": "노래 제목", "source": "video", "user_agent": "Mozilla/5.0 X",
+                                "cookies": [{"name": "s", "value": "1", "domain": "m.example", "path": "/"}]})
+        r = self.app._add_from_browser(job)
+        self.assertEqual(r["added"], 1)
+        it = self.app.jobs.snapshot()[0]
+        self.assertTrue(it["audio_only"])
+        self.assertEqual(self.app.jobs._items[0]["settings"]["referer"], "https://m.example/p")
+        self.assertIn("음원", self.app.status.cget("text") + self.app.logbox.get("1.0", "end"))
+        # 같은 주소를 또 보내면 중복
+        self.assertEqual(self.app._add_from_browser(job)["added"], 0)
+
+    def test_job_settings_detail(self):
+        import bridge
+        seen = []
+        orig = self.app.jobs.put
+        self.app.jobs.put = lambda u, s, e: (seen.append((u, s)), orig(u, s, e))[1]
+        self.app._add_from_browser(bridge.parse_add({
+            "url": "https://cdn.m.example/b.mp4", "mode": "music", "page_url": "https://m.example/p", "title": "노래",
+            "source": "video", "user_agent": "Mozilla/5.0 X",
+            "cookies": [{"name": "s", "value": "1", "domain": "m.example", "path": "/"}]}))
+        self.app._add_from_browser(bridge.parse_add({"url": "https://www.youtube.com/watch?v=abc", "mode": "video",
+                                                     "page_url": "https://www.youtube.com/watch?v=abc", "source": "popup"}))
+        (u1, s1), (u2, s2) = seen
+        self.assertTrue(s1["audio_only"]); self.assertEqual(s1["referer"], "https://m.example/p")
+        self.assertEqual(s1["title_hint"], "노래"); self.assertEqual(s1["req_headers"], {"User-Agent": "Mozilla/5.0 X"})
+        ck = Path(s1["cookie_file"]).read_text(encoding="utf-8")
+        self.assertIn("m.example\tTRUE\t/\tFALSE\t0\ts\t1", ck)
+        self.assertFalse(s2["audio_only"]); self.assertFalse(s2.get("referer"))  # 자기 페이지면 Referer 안 붙임
+        self.assertFalse(s2.get("cookie_file")); self.assertFalse(s2.get("title_hint"))
+
+
+class TestV25ExtensionInChrome(unittest.TestCase):
+    """2.5: 실제 크롬에 확장을 올려 앱 연결까지 (크롬 없으면 건너뜀)."""
+    def test_real_extension_round_trip(self):
+        import bridge, sniff
+        exe = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+        if not exe:
+            self.skipTest("크롬 없음")
+        from unittest import mock
+        home = tempfile.mkdtemp()
+        with mock.patch.object(bridge, "info_path", lambda: Path(home) / "bridge.json"):
+            got = []
+            b = bridge.Bridge(lambda job: (got.append(job), {"message": "ok"})[1], version="t")
+            self.assertTrue(b.start())
+            self.addCleanup(b.stop)
+            prof = tempfile.mkdtemp()
+            ext = str(Path("browser-extension").resolve())
+            proc = subprocess.Popen([exe, "--headless=new", f"--user-data-dir={prof}", "--remote-debugging-port=0",
+                                     "--no-first-run", "--disable-gpu", f"--load-extension={ext}",
+                                     f"--disable-extensions-except={ext}",
+                                     "--disable-features=DisableLoadExtensionCommandLineSwitch", "about:blank"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(proc.kill)
+            pf = Path(prof) / "DevToolsActivePort"
+            for _ in range(150):
+                if pf.is_file() and pf.read_text().strip():
+                    break
+                time.sleep(0.1)
+            port, path = pf.read_text().split()[:2]
+            cdp = sniff._CDP(sniff._WS(int(port), path))
+            sw = None
+            for _ in range(60):
+                tl = cdp.call("Target.getTargets")["result"]["targetInfos"]
+                sw = next((t for t in tl if t["type"] == "service_worker"
+                           and t["url"].startswith(f"chrome-extension://{bridge.EXT_ID}/")), None)
+                if sw:
+                    break
+                time.sleep(0.2)
+            if not sw:
+                self.skipTest("이 크롬은 명령줄 확장 불러오기를 막음")
+            sid = cdp.call("Target.attachToTarget", {"targetId": sw["targetId"], "flatten": True})["result"]["sessionId"]
+            for _ in range(50):  # 서비스 워커 스크립트가 다 실행될 때까지 (붙자마자 부르면 self.vd가 아직 없다)
+                rr = cdp.call("Runtime.evaluate", {"expression": "typeof self.vd", "returnByValue": True}, session=sid)
+                if rr.get("result", {}).get("result", {}).get("value") == "object":
+                    break
+                time.sleep(0.1)
+            cdp.call("Storage.setCookies", {"cookies": [{"name": "k", "value": "v", "domain": ".example.com", "path": "/"},
+                                                        {"name": "o", "value": "x", "domain": "other.test", "path": "/"}]})
+            r = cdp.call("Runtime.evaluate", {"expression": 'self.vd.sendToApp({url: "https://www.example.com/v", '
+                                              'page: "https://www.example.com/v", source: "popup"}, "music", {launch: false})',
+                                              "awaitPromise": True, "returnByValue": True}, session=sid, timeout=20)
+            val = r["result"]["result"].get("value")
+            self.assertTrue(val and val["ok"], r)
+            self.assertEqual(got[-1]["mode"], "music")
+            self.assertEqual([c["name"] for c in got[-1]["cookies"]], ["k"])
+
+
+class TestV25AppBridgeLifecycle(unittest.TestCase):
+    def test_app_opens_and_frees_port(self):
+        from unittest import mock
+        import socket
+        try:
+            import tkinter as tk
+            tk.Tk().destroy()
+        except Exception as e:
+            self.skipTest(f"화면 없음: {e}")
+        import gui, bridge
+        home = tempfile.mkdtemp()
+        for obj, name, val in ((core, "SETTINGS_FILE", Path(home) / "settings.json"),
+                               (bridge, "info_path", lambda: Path(home) / "bridge.json")):
+            p = mock.patch.object(obj, name, val); p.start(); self.addCleanup(p.stop)
+        for meth in ("_welcome", "_ffmpeg_first_run", "_startup_update_checks", "_restore_queue"):
+            p = mock.patch.object(gui.App, meth, lambda self, *a, **k: None); p.start(); self.addCleanup(p.stop)
+        p = mock.patch.dict(os.environ, {"VD_NO_BRIDGE": ""}); p.start(); self.addCleanup(p.stop)
+        app = gui.App(); app.withdraw()
+        port = app._bridge.port if app._bridge else None
+        if port is None:
+            app.destroy(); self.skipTest("연동 포트가 모두 사용 중")
+        self.assertIn(port, bridge.PORTS)
+        self.assertEqual(bridge.call_running("/show"), {"ok": True})
+        app._closed = True; app.destroy()
+        s2 = socket.socket()
+        try:
+            s2.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s2.bind(("127.0.0.1", port))  # 창이 사라지면 포트가 풀려 있어야 한다
+        finally:
+            s2.close()
 
 
 if __name__ == "__main__":
